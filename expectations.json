@@ -114,7 +114,7 @@
           "operator": ">",
           "value": 60
         },
-        "main_num_position_to_invert": 12,
+        "main_num_position_to_invert": 6,
         "max_entrants": {
           "operator": ">",
           "value": 60
@@ -263,6 +263,39 @@
       "launch_at": {
         "cron": "15 20 * * 1",
         "margin": 15,
+        "timezone": "America/New_York"
+      },
+      "league_id": 8579,
+      "rolling_starts": false,
+      "full_course_cautions": false,
+      "league_season_id": 0,
+      "lone_qualify": false,
+      "password_protected": false,
+      "team_entry_count": 0,
+      "time_limit": 180
+    }
+  },
+  {
+    "name": "Monday Caterham",
+    "expectation": {
+      "cars": [
+        {
+          "car_id": 217,
+          "car_name": "Caterham Academy",
+          "car_class_id": 4112
+        },
+        {
+          "car_id": 218,
+          "car_name": "Caterham 420R",
+          "car_class_id": 4113
+        }
+      ],
+      "damage_model": 3,
+      "driver_changes": false,
+      "entry_count": 0,
+      "launch_at": {
+        "cron": "15 20 * * 1",
+        "margin": 120,
         "timezone": "America/New_York"
       },
       "league_id": 8579,
