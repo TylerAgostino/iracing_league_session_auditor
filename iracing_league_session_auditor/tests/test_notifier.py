@@ -43,7 +43,14 @@ from unittest.mock import patch, MagicMock
 import json
 import logging
 import requests
-from ..modules.notifier import Notifier
+from ..modules.notifier import (
+    EMBED_DESCRIPTION_LIMIT,
+    EMBEDS_PER_MESSAGE,
+    EMBED_TOTAL_CHAR_LIMIT,
+    Notifier,
+    chunk_text,
+    embed_cost,
+)
 
 # Set up logging to avoid actual log outputs during tests
 logging.disable(logging.CRITICAL)
@@ -334,6 +341,246 @@ class TestNotifier(unittest.TestCase):
                 204,
                 f"Expected 204 status code for {scenario}, got {response.status_code} with content: {response.text}",
             )
+
+
+    def test_integration_oversized_validation_results(self) -> None:
+        """
+        Integration test for validation output longer than Discord's embed limit.
+
+        Sends a deliberately oversized report and asserts that every split-out
+        message is accepted. Only runs if TEST_WEBHOOK_URL is set, and posts
+        several visible messages to that channel when it does.
+        """
+        webhook_url = os.environ.get(WEBHOOK_URL_ENV)
+        if not webhook_url:
+            self.skipTest(
+                f"Skipping integration test: {WEBHOOK_URL_ENV} environment variable not set"
+            )
+
+        FAIL_ICON = "❌"
+        oversized = "\n".join(
+            [f"{FAIL_ICON} No exact match found for any expectation."]
+            + [
+                f"  {FAIL_ICON} Field 'field_{i}' expected 'expected_value', got 'actual_value'"
+                for i in range(200)
+            ]
+        )
+        payload = {
+            "content": "[TEST] oversized report split check",
+            "embeds": [
+                {
+                    "title": "Session Validation Results",
+                    "description": oversized,
+                    "color": 16711680,
+                }
+            ],
+        }
+
+        real_notifier = Notifier(webhook_url)
+        responses = []
+        real_post = requests.post
+
+        def record(*args, **kwargs):
+            response = real_post(*args, **kwargs)
+            responses.append(response)
+            return response
+
+        with patch("requests.post", side_effect=record):
+            real_notifier.send_notification(payload)
+
+        self.assertGreater(
+            len(responses),
+            1,
+            f"Expected a {len(oversized)}-character report to split across messages",
+        )
+        for index, response in enumerate(responses, start=1):
+            self.assertEqual(
+                response.status_code,
+                204,
+                f"Expected 204 for split message {index}, got {response.status_code} with content: {response.text}",
+            )
+
+
+class TestNotifierEmbedSplitting(unittest.TestCase):
+    """Test that oversized embeds are split instead of rejected by Discord."""
+
+    def setUp(self) -> None:
+        self.webhook_url = "https://discord.com/api/webhooks/test_webhook"
+        self.notifier = Notifier(self.webhook_url)
+
+    @staticmethod
+    def _lines(count: int, width: int = 60) -> str:
+        """Multi-line text of exactly ``count`` characters."""
+        line = "x" * (width - 1) + "\n"
+        return line * (count // width) + "y" * (count % width)
+
+    def test_chunk_text_preserves_content_and_limits(self) -> None:
+        text = self._lines(20000)
+        chunks = chunk_text(text, EMBED_DESCRIPTION_LIMIT)
+        self.assertTrue(all(len(chunk) <= EMBED_DESCRIPTION_LIMIT for chunk in chunks))
+        self.assertEqual("".join(chunks), text)
+
+    def test_chunk_text_hard_splits_single_long_line(self) -> None:
+        text = "y" * 9000
+        chunks = chunk_text(text, EMBED_DESCRIPTION_LIMIT)
+        self.assertEqual("".join(chunks), text)
+        self.assertTrue(all(len(chunk) <= EMBED_DESCRIPTION_LIMIT for chunk in chunks))
+
+    @patch("requests.post")
+    def test_short_embed_posts_unchanged_single_message(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        payload = {
+            "content": "**VALIDATION PASSED**",
+            "embeds": [{"title": "T", "description": "short", "color": 65280}],
+        }
+
+        self.notifier.send_notification(payload)
+
+        mock_post.assert_called_once_with(
+            self.webhook_url,
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+
+    @patch("requests.post")
+    def test_oversized_description_splits_into_multiple_posts(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        description = self._lines(20000)
+        payload = {
+            "content": "**VALIDATION FAILED**",
+            "embeds": [{"title": "Results", "description": description, "color": 1}],
+        }
+
+        self.notifier.send_notification(payload)
+
+        self.assertGreater(mock_post.call_count, 1)
+        sent = [call.kwargs["json"] for call in mock_post.call_args_list]
+        posted = [body["embeds"] for body in sent]
+        self.assertEqual(
+            "".join(embed["description"] for embeds in posted for embed in embeds),
+            description,
+            "Split embeds must reassemble into the original description",
+        )
+        for body in sent:
+            self.assertLessEqual(len(body["embeds"]), EMBEDS_PER_MESSAGE)
+            for embed in body["embeds"]:
+                self.assertLessEqual(
+                    len(embed["description"]),
+                    EMBED_DESCRIPTION_LIMIT,
+                    f"No description may exceed the limit; got {posted[:80]!r}",
+                )
+
+    @patch("requests.post")
+    def test_each_message_stays_within_embed_budget(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        payload = {
+            "embeds": [
+                {
+                    "title": "Results",
+                    "description": self._lines(EMBED_TOTAL_CHAR_LIMIT * 2),
+                }
+            ],
+        }
+
+        self.notifier.send_notification(payload)
+
+        for body in (call.kwargs["json"] for call in mock_post.call_args_list):
+            self.assertLessEqual(
+                sum(embed_cost(embed) for embed in body["embeds"]),
+                EMBED_TOTAL_CHAR_LIMIT,
+            )
+
+    @patch("requests.post")
+    def test_content_only_on_first_message(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        payload = {
+            "content": "**VALIDATION FAILED**",
+            "embeds": [{"description": self._lines(EMBED_TOTAL_CHAR_LIMIT * 2)}],
+        }
+
+        self.notifier.send_notification(payload)
+
+        bodies = [call.kwargs["json"] for call in mock_post.call_args_list]
+        self.assertGreater(len(bodies), 1)
+        self.assertEqual(bodies[0]["content"], "**VALIDATION FAILED**")
+        for body in bodies[1:]:
+            self.assertNotIn("content", body)
+
+    @patch("requests.post")
+    def test_description_slightly_over_limit_is_split_not_dropped(self, mock_post) -> None:
+        """A 4,097-char description must be posted as split embeds, not as the original."""
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        description = self._lines(EMBED_DESCRIPTION_LIMIT + 1)
+        payload = {
+            "content": "**VALIDATION FAILED**",
+            "embeds": [{"title": "Results", "description": description, "color": 1}],
+        }
+
+        self.notifier.send_notification(payload)
+
+        mock_post.assert_called_once()
+        embeds = mock_post.call_args.kwargs["json"]["embeds"]
+        self.assertEqual(len(embeds), 2)
+        self.assertEqual(
+            "".join(embed["description"] for embed in embeds), description
+        )
+        self.assertTrue(
+            all(
+                len(embed["description"]) <= EMBED_DESCRIPTION_LIMIT
+                for embed in embeds
+            )
+        )
+
+    @patch("requests.post")
+    def test_description_near_message_budget_is_split_into_embeds(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        description = self._lines(5900)
+        payload = {
+            "embeds": [{"title": "Results", "description": description}],
+        }
+
+        self.notifier.send_notification(payload)
+
+        bodies = [call.kwargs["json"] for call in mock_post.call_args_list]
+        self.assertEqual(
+            "".join(
+                embed["description"] for body in bodies for embed in body["embeds"]
+            ),
+            description,
+        )
+        self.assertTrue(
+            all(
+                len(embed["description"]) <= EMBED_DESCRIPTION_LIMIT
+                for body in bodies
+                for embed in body["embeds"]
+            )
+        )
+
+    @patch("requests.post")
+    def test_many_embeds_split_by_count(self, mock_post) -> None:
+        mock_response = MagicMock()
+        mock_response.status_code = 204
+        mock_post.return_value = mock_response
+        payload = {"embeds": [{"description": f"line {i}"} for i in range(EMBEDS_PER_MESSAGE + 3)]}
+
+        self.notifier.send_notification(payload)
+
+        bodies = [call.kwargs["json"] for call in mock_post.call_args_list]
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(len(bodies[0]["embeds"]), EMBEDS_PER_MESSAGE)
+        self.assertEqual(len(bodies[1]["embeds"]), 3)
 
 
 if __name__ == "__main__":
