@@ -343,6 +343,64 @@ class TestNotifier(unittest.TestCase):
             )
 
 
+    def test_integration_oversized_validation_results(self) -> None:
+        """
+        Integration test for validation output longer than Discord's embed limit.
+
+        Sends a deliberately oversized report and asserts that every split-out
+        message is accepted. Only runs if TEST_WEBHOOK_URL is set, and posts
+        several visible messages to that channel when it does.
+        """
+        webhook_url = os.environ.get(WEBHOOK_URL_ENV)
+        if not webhook_url:
+            self.skipTest(
+                f"Skipping integration test: {WEBHOOK_URL_ENV} environment variable not set"
+            )
+
+        FAIL_ICON = "❌"
+        oversized = "\n".join(
+            [f"{FAIL_ICON} No exact match found for any expectation."]
+            + [
+                f"  {FAIL_ICON} Field 'field_{i}' expected 'expected_value', got 'actual_value'"
+                for i in range(200)
+            ]
+        )
+        payload = {
+            "content": "[TEST] oversized report split check",
+            "embeds": [
+                {
+                    "title": "Session Validation Results",
+                    "description": oversized,
+                    "color": 16711680,
+                }
+            ],
+        }
+
+        real_notifier = Notifier(webhook_url)
+        responses = []
+        real_post = requests.post
+
+        def record(*args, **kwargs):
+            response = real_post(*args, **kwargs)
+            responses.append(response)
+            return response
+
+        with patch("requests.post", side_effect=record):
+            real_notifier.send_notification(payload)
+
+        self.assertGreater(
+            len(responses),
+            1,
+            f"Expected a {len(oversized)}-character report to split across messages",
+        )
+        for index, response in enumerate(responses, start=1):
+            self.assertEqual(
+                response.status_code,
+                204,
+                f"Expected 204 for split message {index}, got {response.status_code} with content: {response.text}",
+            )
+
+
 class TestNotifierEmbedSplitting(unittest.TestCase):
     """Test that oversized embeds are split instead of rejected by Discord."""
 
