@@ -1,0 +1,204 @@
+"""
+Fetch and normalize the weather forecast referenced by a session object.
+
+Every session payload from the iRacing API carries a ``weather.weather_url``
+pointing at a signed JSON document that holds the time-stepped forecast for
+that session. The document is an array of hourly forecast blocks::
+
+    [
+        {
+            "index": 0,
+            "time_offset": -385,            # minutes relative to session start
+            "timestamp": "2024-04-13T12:00:00",
+            "air_temp": 1863,               # scaled: hundredths of a degree C
+            "rel_humidity": 9999,           # scaled: hundredths of a percent
+            "cloud_cover": 766,             # scaled: tenths of a percent
+            "precip_amount": 42,            # scaled: tenths of mm/hour
+            "precip_chance": 10000,         # scaled: hundredths of a percent
+            "pressure": 9671,               # scaled: tenths of a hPa
+            "wind_speed": 607,              # scaled: hundredths of a m/s
+            "wind_dir": 239,                # degrees
+            "allow_precip": true,
+            "affects_session": false,
+            "is_sun_up": true,
+            "valid_stats": true
+        },
+        ...
+    ]
+
+iRacing does not document this schema officially; the scaling factors above
+match the community-maintained clients that consume the same endpoint. This
+module decodes the scaled integers into plain floats so downstream code never
+has to know about them.
+
+Normalization is defensive: unknown or missing fields become ``None`` and a
+note is appended to ``errors``; a malformed document yields an empty timeline
+rather than an exception at request time.
+"""
+
+import json
+import logging
+from datetime import datetime
+from typing import Any
+
+import requests
+
+log = logging.getLogger(__name__)
+
+FETCH_TIMEOUT_SECONDS = 15.0
+
+# Scaling factors applied to the raw integer fields (value / divisor = float).
+_SCALING = {
+    "air_temp": 100.0,
+    "rel_humidity": 100.0,
+    "cloud_cover": 10.0,
+    "precip_amount": 10.0,
+    "precip_chance": 100.0,
+    "pressure": 10.0,
+    "wind_speed": 100.0,
+}
+
+# Normalized field name -> raw field name in the forecast document.
+_FIELDS = {
+    "temp_c": "air_temp",
+    "humidity_pct": "rel_humidity",
+    "cloud_pct": "cloud_cover",
+    "precip_mm_per_hr": "precip_amount",
+    "precip_chance_pct": "precip_chance",
+    "pressure_hpa": "pressure",
+    "wind_speed_mps": "wind_speed",
+    "wind_dir_deg": "wind_dir",
+}
+
+# Keys a wrapped forecast document might store the block list under.
+_LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data")
+
+FORECAST_FIELDS = (
+    "index",
+    "minutes_from_start",
+    "timestamp",
+    "temp_c",
+    "humidity_pct",
+    "cloud_pct",
+    "precip_mm_per_hr",
+    "precip_chance_pct",
+    "pressure_hpa",
+    "wind_speed_mps",
+    "wind_dir_deg",
+    "allow_precip",
+    "affects_session",
+    "is_sun_up",
+)
+
+
+def _decode_block(block: dict[str, Any], errors: list[str]) -> dict[str, Any]:
+    """Decode one raw forecast block into normalized units."""
+    point: dict[str, Any] = {name: None for name in FORECAST_FIELDS}
+
+    index = block.get("index")
+    if isinstance(index, int):
+        point["index"] = index
+
+    offset = block.get("time_offset")
+    if isinstance(offset, (int, float)):
+        point["minutes_from_start"] = float(offset)
+
+    timestamp = block.get("timestamp")
+    if isinstance(timestamp, str) and timestamp:
+        try:
+            datetime.fromisoformat(timestamp)
+            point["timestamp"] = timestamp
+        except ValueError:
+            errors.append(f"unparseable timestamp {timestamp!r}")
+
+    for name, raw in _FIELDS.items():
+        value = block.get(raw)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        divisor = 1.0 if raw == "wind_dir" else _SCALING[raw]
+        point[name] = value / divisor
+
+    for flag in ("allow_precip", "affects_session", "is_sun_up"):
+        if isinstance(block.get(flag), bool):
+            point[flag] = block[flag]
+
+    return point
+
+
+def extract_blocks(payload: Any) -> list[dict[str, Any]]:
+    """
+    Return the forecast block list from a decoded forecast document.
+
+    Handles both the real format (the document *is* the block array) and a
+    wrapped variant where the array sits under a well-known key.
+    """
+    if isinstance(payload, list):
+        return [b for b in payload if isinstance(b, dict)]
+    if isinstance(payload, dict):
+        for key in _LIST_KEYS:
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [b for b in value if isinstance(b, dict)]
+    return []
+
+
+def parse_forecast(payload: Any) -> dict[str, Any]:
+    """
+    Normalize a decoded forecast document.
+
+    Returns ``{"points": [...], "errors": [...]}`` sorted by
+    ``minutes_from_start`` (blocks without an offset keep document order).
+    """
+    errors: list[str] = []
+    blocks = extract_blocks(payload)
+    if not blocks:
+        errors.append("forecast document contains no forecast blocks")
+        return {"points": [], "errors": errors}
+
+    points = [_decode_block(block, errors) for block in blocks]
+    points.sort(key=lambda p: (p["minutes_from_start"] is None, p["minutes_from_start"]))
+    return {"points": points, "errors": errors}
+
+
+def fetch_forecast(weather_url: str) -> dict[str, Any]:
+    """
+    Fetch and normalize the forecast at ``weather.weather_url``.
+
+    Never raises: transport or decode failures produce ``{"points": [],
+    "errors": [...]}`` so interaction handlers can report them in-channel.
+    """
+    if not weather_url:
+        return {"points": [], "errors": ["no weather_url on session"]}
+    try:
+        response = requests.get(weather_url, timeout=FETCH_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        payload = json.loads(response.text)
+    except requests.RequestException as exc:
+        log.warning(f"Failed to fetch weather forecast: {exc}")
+        return {"points": [], "errors": [f"fetch failed: {exc}"]}
+    except (ValueError, TypeError) as exc:
+        log.warning(f"Weather forecast body was not valid JSON: {exc}")
+        return {"points": [], "errors": [f"invalid JSON: {exc}"]}
+    return parse_forecast(payload)
+
+
+def convert_temp(temp_c: float | None, use_fahrenheit: bool) -> float | None:
+    """Convert a Celsius value for display; ``None`` passes through."""
+    if temp_c is None:
+        return None
+    if use_fahrenheit:
+        return temp_c * 9.0 / 5.0 + 32.0
+    return temp_c
+
+
+def session_uses_fahrenheit(session: dict[str, Any]) -> bool:
+    """
+    True when the session's weather block is configured for imperial units.
+
+    iRacing encodes ``temp_units`` as 0 = Imperial, 1 = Metric on the weather
+    block; a missing block is treated as metric.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return False
+    return weather.get("temp_units") == 0

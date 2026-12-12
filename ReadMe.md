@@ -244,6 +244,19 @@ For detailed information about authentication setup and migration from the old s
 
 When validation fails, the tool can send notifications to a webhook URL. This is currently only implemented for [Discord webhooks](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
 
+### Weather Forecast Button
+
+With a Discord bot configured, each audit message gets a **Post Weather Forecast** button. Clicking it lets the user choose a channel — defaulting to the channel the audit result was posted in — and the tool then fetches the session's weather forecast (from the `weather_url` in the session payload) and posts a timeline image covering temperature, humidity, cloud coverage, and precipitation (rate and chance) to that channel.
+
+Setup (see `.env.example` for the variable names):
+
+1. Create a [Discord application](https://discord.com/developers/applications) and add a bot user (no gateway intents needed).
+2. Create the `WEBHOOK_URL` webhook **from that application** — application-owned webhooks are required for interactive components.
+3. Invite the bot to your server with **View Channel**, **Send Messages**, and **Attach Files** permissions in the channels that should receive forecast images.
+4. Set `DISCORD_BOT_TOKEN`, `DISCORD_APPLICATION_ID`, and `DISCORD_PUBLIC_KEY`, and run with `--keep-alive`. The tool serves the interactions endpoint on `INTERACTIONS_PORT` (default 8090); set that port as the application's *Interactions Endpoint URL* (e.g. `https://your-host:8090/`). The public key is on the application's General Information page.
+
+If the bot variables are missing, or the tool runs without `--keep-alive`, audit messages are posted exactly as before without the button.
+
 ## Development
 
 ### Requirements

@@ -336,5 +336,54 @@ class TestNotifier(unittest.TestCase):
             )
 
 
+class TestNotifierComponents(unittest.TestCase):
+    """Message components must be honored via the with_components query param."""
+
+    def setUp(self) -> None:
+        self.webhook_url = "https://discord.com/api/webhooks/1/token"
+        self.notifier = Notifier(self.webhook_url)
+        self.components = [
+            {
+                "type": 1,
+                "components": [
+                    {
+                        "type": 2,
+                        "style": 1,
+                        "label": "Post Weather Forecast",
+                        "custom_id": "wf:abc",
+                    }
+                ],
+            }
+        ]
+
+    @patch("requests.post")
+    def test_components_sent_with_query_param(self, mock_post) -> None:
+        mock_post.return_value = MagicMock(status_code=204)
+        payload = {"content": "report", "components": self.components}
+
+        self.notifier.send_notification(payload)
+
+        args, kwargs = mock_post.call_args
+        called_url = args[0]
+        self.assertIn("with_components=true", called_url)
+        self.assertIn("?", called_url)
+        self.assertEqual(kwargs["json"]["components"], self.components)
+
+    @patch("requests.post")
+    def test_existing_query_param_uses_ampersand(self, mock_post) -> None:
+        mock_post.return_value = MagicMock(status_code=204)
+        notifier = Notifier("https://discord.com/api/webhooks/1/token?wait=true")
+        notifier.send_notification({"components": self.components})
+        called_url = mock_post.call_args[0][0]
+        self.assertIn("?wait=true&with_components=true", called_url)
+
+    @patch("requests.post")
+    def test_no_components_keeps_url_clean(self, mock_post) -> None:
+        mock_post.return_value = MagicMock(status_code=204)
+        self.notifier.send_notification({"content": "report"})
+        called_url = mock_post.call_args[0][0]
+        self.assertEqual(called_url, self.webhook_url)
+
+
 if __name__ == "__main__":
     unittest.main()
