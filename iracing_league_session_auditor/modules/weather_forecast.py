@@ -198,9 +198,14 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     Returns segments in track order as ``{"label", "start_min", "length_min"}``
     with minutes measured from session start, so the chart can band the
     forecast timeline. Only fields that carry a usable length are emitted:
-    missing or zero-length segments are skipped, and heat racing is reported
-    as a single "Heats" block plus the feature rather than a per-heat
-    breakdown (the payload exposes heat length, not a heat count).
+    missing or zero-length segments are skipped.
+
+    Heat racing is derived entirely from ``heat_ses_info``: its phase lengths
+    supersede the top-level timing fields (whose ``qualify_length``/
+    ``race_length`` describe a non-heat template, not the run order), and
+    heats collapse to a single block since the payload exposes heat length,
+    not a heat count. Non-heat qualifying only occupies its own slot when
+    ``lone_qualify`` is set; otherwise it is part of the practice window.
     """
     segments: list[dict[str, Any]] = []
     offset = 0
@@ -213,19 +218,24 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
             )
             offset += length
 
+    heat_info = session.get("heat_ses_info")
+    if session.get("is_heat_racing") and isinstance(heat_info, dict):
+        add("Practice", heat_info.get("pre_qual_practice_length_minutes"))
+        add("Qualifying", heat_info.get("qual_length_minutes"))
+        add("Practice", heat_info.get("pre_main_practice_length_minutes"))
+        add("Heats", heat_info.get("heat_length_minutes"))
+        if heat_info.get("consolation_run_always") or heat_info.get(
+            "consolation_num_to_consolation"
+        ):
+            add("Consolation", heat_info.get("consolation_first_session_length_minutes"))
+        add("Feature", heat_info.get("main_length_minutes"))
+        return segments
+
     add("Warmup", session.get("warmup_length"))
     add("Practice", session.get("practice_length"))
-    add("Qualifying", session.get("qualify_length"))
-
-    if session.get("is_heat_racing"):
-        heat_info = session.get("heat_ses_info")
-        add(
-            "Heats",
-            heat_info.get("heat_length_minutes") if isinstance(heat_info, dict) else None,
-        )
-        add("Feature", session.get("race_length"))
-    else:
-        add("Race", session.get("race_length"))
+    if session.get("lone_qualify"):
+        add("Qualifying", session.get("qualify_length"))
+    add("Race", session.get("race_length"))
 
     return segments
 

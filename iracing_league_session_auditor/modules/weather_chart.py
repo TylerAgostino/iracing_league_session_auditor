@@ -54,6 +54,7 @@ SEGMENT_COLORS = {
     "Practice": "#4c8dff",
     "Qualifying": "#e6c84f",
     "Heats": "#f2994a",
+    "Consolation": "#4cd0e0",
     "Feature": "#eb5757",
     "Race": "#58d5a5",
 }

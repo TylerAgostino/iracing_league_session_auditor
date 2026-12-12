@@ -147,6 +147,7 @@ class TestSessionSchedule(unittest.TestCase):
         session = {
             "warmup_length": 5,
             "practice_length": 20,
+            "lone_qualify": True,
             "qualify_length": 15,
             "race_length": 30,
         }
@@ -160,19 +161,71 @@ class TestSessionSchedule(unittest.TestCase):
             ],
         )
 
-    def test_heat_racing_labels_heats_and_feature(self):
+    def test_qualifying_without_lone_qualify_is_not_a_segment(self):
+        # "No Quali Monday Night" regression: the template's qualify_length
+        # describes nothing that actually runs outside the practice window.
         session = {
-            "practice_length": 10,
-            "is_heat_racing": True,
-            "heat_ses_info": {"heat_length_minutes": 15},
+            "practice_length": 20,
+            "lone_qualify": False,
+            "qualify_length": 20,
+            "race_length": 30,
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 20},
+                {"label": "Race", "start_min": 20, "length_min": 30},
+            ],
+        )
+
+    def test_heat_phases_come_from_heat_ses_info_not_template_fields(self):
+        # Real "No Quali Monday Night" shape: top-level qualify/race lengths
+        # are template noise; heat_ses_info drives the run order.
+        session = {
+            "practice_length": 20,
+            "qualify_length": 20,
             "race_length": 20,
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 75,
+                "qual_length_minutes": 0,
+                "pre_main_practice_length_minutes": 0,
+                "heat_length_minutes": 15,
+                "consolation_run_always": True,
+                "consolation_num_to_consolation": 0,
+                "consolation_first_session_length_minutes": 15,
+                "main_length_minutes": 15,
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 75},
+                {"label": "Heats", "start_min": 75, "length_min": 15},
+                {"label": "Consolation", "start_min": 90, "length_min": 15},
+                {"label": "Feature", "start_min": 105, "length_min": 15},
+            ],
+        )
+
+    def test_heat_pre_qual_qualifying_and_pre_main_practice_order(self):
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 10,
+                "qual_length_minutes": 5,
+                "pre_main_practice_length_minutes": 10,
+                "heat_length_minutes": 15,
+                "main_length_minutes": 20,
+            },
         }
         self.assertEqual(
             weather_forecast.session_schedule(session),
             [
                 {"label": "Practice", "start_min": 0, "length_min": 10},
-                {"label": "Heats", "start_min": 10, "length_min": 15},
-                {"label": "Feature", "start_min": 25, "length_min": 20},
+                {"label": "Qualifying", "start_min": 10, "length_min": 5},
+                {"label": "Practice", "start_min": 15, "length_min": 10},
+                {"label": "Heats", "start_min": 25, "length_min": 15},
+                {"label": "Feature", "start_min": 40, "length_min": 20},
             ],
         )
 
@@ -186,11 +239,13 @@ class TestSessionSchedule(unittest.TestCase):
     def test_no_timing_fields_yields_no_segments(self):
         self.assertEqual(weather_forecast.session_schedule({}), [])
 
-    def test_heat_racing_without_heat_info_falls_back_to_feature(self):
+    def test_heat_racing_without_heat_info_falls_back_to_template(self):
+        # No phase detail to work with: the generic top-level fields are the
+        # only signal left.
         session = {"is_heat_racing": True, "heat_ses_info": None, "race_length": 20}
         self.assertEqual(
             weather_forecast.session_schedule(session),
-            [{"label": "Feature", "start_min": 0, "length_min": 20}],
+            [{"label": "Race", "start_min": 0, "length_min": 20}],
         )
 
 
