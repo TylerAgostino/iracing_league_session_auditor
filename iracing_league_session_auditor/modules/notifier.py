@@ -148,9 +148,10 @@ class Notifier:
 
         When ``files`` (filename -> contents) is given, the final message of
         the post is sent as a single multipart execute carrying that message's
-        JSON plus the attachments, so ``attachments://`` image URLs in its
-        embeds resolve. Discord documents the multipart field as
-        ``files[<|filename|>]``.
+        JSON plus the attachments, so ``attachment://`` image URLs in its
+        embeds resolve. Multipart parts are named ``files[0]``, ``files[1]``,
+        ... with the real filename in the part headers (Discord reference:
+        "Image Formatting").
         """
         log.info(f"Sending notification to {self.webhook_url}: {payload}")
         chunks = split_payload(payload)
@@ -164,8 +165,8 @@ class Notifier:
 
     def _post_multipart(self, payload: dict, files: dict[str, bytes]):
         form_files = {
-            f"files[{filename}]": (filename, data, "image/png")
-            for filename, data in files.items()
+            f"files[{index}]": (filename, data, "image/png")
+            for index, (filename, data) in enumerate(files.items())
         }
         wh_response = requests.post(
             self.webhook_url, data={"payload_json": json.dumps(payload)}, files=form_files

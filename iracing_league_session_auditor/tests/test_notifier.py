@@ -411,7 +411,7 @@ class TestNotifierFileUpload(unittest.TestCase):
             "content": "audit",
             "embeds": [
                 {"description": "report"},
-                {"image": {"url": "attachments://weather_forecast.png"}},
+                {"image": {"url": "attachment://weather_forecast.png"}},
             ],
         }
         self.files = {"weather_forecast.png": b"png-bytes"}
@@ -429,7 +429,7 @@ class TestNotifierFileUpload(unittest.TestCase):
         sent = json.loads(kwargs["data"]["payload_json"])
         self.assertEqual(sent, self.image_payload)
         (field, (filename, data, mime)), = kwargs["files"].items()
-        self.assertEqual(field, "files[weather_forecast.png]")
+        self.assertEqual(field, "files[0]")
         self.assertEqual(filename, "weather_forecast.png")
         self.assertEqual(data, b"png-bytes")
         self.assertEqual(mime, "image/png")
@@ -442,7 +442,7 @@ class TestNotifierFileUpload(unittest.TestCase):
             "content": "audit",
             "embeds": [
                 {"description": line * (9000 // len(line))},
-                {"image": {"url": "attachments://weather_forecast.png"}},
+                {"image": {"url": "attachment://weather_forecast.png"}},
             ],
         }
 
@@ -454,13 +454,13 @@ class TestNotifierFileUpload(unittest.TestCase):
             self.assertNotIn("files", call.kwargs)
         final = calls[-1]
         (field, (_, data, _)), = final.kwargs["files"].items()
-        self.assertEqual(field, "files[weather_forecast.png]")
+        self.assertEqual(field, "files[0]")
         self.assertEqual(data, b"png-bytes")
         sent = json.loads(final.kwargs["data"]["payload_json"])
         self.assertIn(
-            "attachments://weather_forecast.png",
+            "attachment://weather_forecast.png",
             json.dumps(sent),
-            "the attachments:// embed must share the request carrying the file",
+            "the attachment:// embed must share the request carrying the file",
         )
 
     @patch("requests.post")

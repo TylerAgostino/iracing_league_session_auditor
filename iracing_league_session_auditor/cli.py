@@ -148,7 +148,7 @@ def run_validation(
                             webhook_content["embeds"].append(
                                 {
                                     "image": {
-                                        "url": f"attachments://{WEATHER_IMAGE_FILENAME}"
+                                        "url": f"attachment://{WEATHER_IMAGE_FILENAME}"
                                     }
                                 }
                             )
