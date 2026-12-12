@@ -63,6 +63,7 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
             points,
             title=f"Weather forecast - {session_desc}",
             use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
+            schedule=weather_forecast.session_schedule(session),
         )
     except Exception as exc:
         logger.warning(f"Failed to render weather chart: {exc}")

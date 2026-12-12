@@ -191,6 +191,45 @@ def convert_temp(temp_c: float | None, use_fahrenheit: bool) -> float | None:
     return temp_c
 
 
+def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Derive on-track time segments from a session payload's timing fields.
+
+    Returns segments in track order as ``{"label", "start_min", "length_min"}``
+    with minutes measured from session start, so the chart can band the
+    forecast timeline. Only fields that carry a usable length are emitted:
+    missing or zero-length segments are skipped, and heat racing is reported
+    as a single "Heats" block plus the feature rather than a per-heat
+    breakdown (the payload exposes heat length, not a heat count).
+    """
+    segments: list[dict[str, Any]] = []
+    offset = 0
+
+    def add(label: str, length: Any) -> None:
+        nonlocal offset
+        if isinstance(length, (int, float)) and length > 0:
+            segments.append(
+                {"label": label, "start_min": offset, "length_min": length}
+            )
+            offset += length
+
+    add("Warmup", session.get("warmup_length"))
+    add("Practice", session.get("practice_length"))
+    add("Qualifying", session.get("qualify_length"))
+
+    if session.get("is_heat_racing"):
+        heat_info = session.get("heat_ses_info")
+        add(
+            "Heats",
+            heat_info.get("heat_length_minutes") if isinstance(heat_info, dict) else None,
+        )
+        add("Feature", session.get("race_length"))
+    else:
+        add("Race", session.get("race_length"))
+
+    return segments
+
+
 def session_uses_fahrenheit(session: dict[str, Any]) -> bool:
     """
     True when the session's weather block is configured for imperial units.

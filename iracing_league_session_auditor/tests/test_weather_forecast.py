@@ -142,5 +142,57 @@ class TestTemperatureUnits(unittest.TestCase):
         self.assertFalse(weather_forecast.session_uses_fahrenheit({"weather": "junk"}))
 
 
+class TestSessionSchedule(unittest.TestCase):
+    def test_segments_in_track_order_contiguous_from_zero(self):
+        session = {
+            "warmup_length": 5,
+            "practice_length": 20,
+            "qualify_length": 15,
+            "race_length": 30,
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Warmup", "start_min": 0, "length_min": 5},
+                {"label": "Practice", "start_min": 5, "length_min": 20},
+                {"label": "Qualifying", "start_min": 25, "length_min": 15},
+                {"label": "Race", "start_min": 40, "length_min": 30},
+            ],
+        )
+
+    def test_heat_racing_labels_heats_and_feature(self):
+        session = {
+            "practice_length": 10,
+            "is_heat_racing": True,
+            "heat_ses_info": {"heat_length_minutes": 15},
+            "race_length": 20,
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 10},
+                {"label": "Heats", "start_min": 10, "length_min": 15},
+                {"label": "Feature", "start_min": 25, "length_min": 20},
+            ],
+        )
+
+    def test_zero_and_missing_lengths_are_skipped(self):
+        session = {"warmup_length": 0, "practice_length": None, "race_length": 25}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Race", "start_min": 0, "length_min": 25}],
+        )
+
+    def test_no_timing_fields_yields_no_segments(self):
+        self.assertEqual(weather_forecast.session_schedule({}), [])
+
+    def test_heat_racing_without_heat_info_falls_back_to_feature(self):
+        session = {"is_heat_racing": True, "heat_ses_info": None, "race_length": 20}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Feature", "start_min": 0, "length_min": 20}],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
