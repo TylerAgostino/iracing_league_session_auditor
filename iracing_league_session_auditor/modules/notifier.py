@@ -1,7 +1,137 @@
+import copy
 import requests
 import logging
 
 log = logging.getLogger(__name__)
+
+# Discord webhook/embed limits (https://discord.com/resources/docs/reference/Variable-Limit)
+EMBED_TITLE_LIMIT = 256
+EMBED_DESCRIPTION_LIMIT = 4096
+EMBEDS_PER_MESSAGE = 10
+EMBED_TOTAL_CHAR_LIMIT = 6000
+
+
+def chunk_text(text: str, limit: int) -> list[str]:
+    """
+    Split text into chunks of at most ``limit`` characters.
+
+    Chunks are cut on line boundaries where possible; a single line longer than
+    ``limit`` is hard-split. Joining the chunks reproduces ``text`` exactly.
+    """
+    if len(text) <= limit:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if current and len(current) + len(line) > limit:
+            chunks.append(current)
+            current = line
+        else:
+            current += line
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def embed_cost(embed: dict) -> int:
+    """Character count Discord bills against the per-message embed budget."""
+    cost = len(embed.get("title") or "") + len(embed.get("description") or "")
+    footer = embed.get("footer") or {}
+    cost += len(footer.get("text") or "") if isinstance(footer, dict) else 0
+    for field in embed.get("fields") or []:
+        cost += len(field.get("name") or "") + len(field.get("value") or "")
+    return cost
+
+
+def continuation_title(title: str) -> str:
+    """Title for an embed carrying the tail of an oversized description."""
+    suffix = " (cont.)"
+    if len(title) + len(suffix) > EMBED_TITLE_LIMIT:
+        return title[: EMBED_TITLE_LIMIT - len(suffix) - 1] + "…" + suffix
+    return title + suffix
+
+
+def split_embeds(embeds: list[dict]) -> list[list[dict]]:
+    """
+    Re-pack embeds into messages that satisfy Discord's embed limits.
+
+    Descriptions longer than ``EMBED_DESCRIPTION_LIMIT`` are split across
+    continuation embeds; groups of embeds are split across messages once the
+    per-message character budget or embed count is exhausted.
+    """
+    messages: list[list[dict]] = []
+    current: list[dict] = []
+    cost = 0
+
+    def start_message() -> None:
+        nonlocal current, cost
+        if current:
+            messages.append(current)
+        current = []
+        cost = 0
+
+    def append(embed: dict) -> None:
+        nonlocal cost
+        if current and (
+            len(current) >= EMBEDS_PER_MESSAGE
+            or cost + embed_cost(embed) > EMBED_TOTAL_CHAR_LIMIT
+        ):
+            start_message()
+        current.append(embed)
+        cost += embed_cost(embed)
+
+    for embed in embeds:
+        chunks: list[str] = []
+        if "description" in embed:
+            chunks = chunk_text(embed["description"] or "", EMBED_DESCRIPTION_LIMIT)
+            head = copy.copy(embed)
+            head["description"] = chunks[0]
+        else:
+            head = embed
+        append(head)
+
+        for chunk in chunks[1:]:
+            tail: dict = {"description": chunk}
+            if embed.get("title"):
+                tail["title"] = continuation_title(embed["title"])
+            if "color" in embed:
+                tail["color"] = embed["color"]
+            append(tail)
+
+    if current:
+        messages.append(current)
+    return messages
+
+
+def split_payload(payload: dict) -> list[dict]:
+    """
+    Split a webhook payload into payloads Discord will accept.
+
+    Payloads without embeds, and payloads whose embeds already fit, are
+    returned unchanged as a single message. Top-level keys (``content``,
+    ``username``, ...) stay on the first message only.
+    """
+    embeds = payload.get("embeds")
+    if not embeds or len(embeds) == 0:
+        return [payload]
+
+    messages = split_embeds(embeds)
+    if len(messages) == 1 and messages[0] == embeds:
+        return [payload]
+
+    payloads = [{**payload, "embeds": messages[0]}]
+    for message in messages[1:]:
+        rest = {k: v for k, v in payload.items() if k != "content"}
+        rest["embeds"] = message
+        payloads.append(rest)
+    return payloads
 
 
 class Notifier:
@@ -11,6 +141,10 @@ class Notifier:
     def send_notification(self, payload: dict[str, str | dict[str, str | int]]):
         # Placeholder for sending notification logic
         log.info(f"Sending notification to {self.webhook_url}: {payload}")
+        responses = [self._post(chunk) for chunk in split_payload(payload)]
+        return responses[-1] if responses else None
+
+    def _post(self, payload: dict):
         headers = {"Content-Type": "application/json"}
         wh_response = requests.post(self.webhook_url, json=payload, headers=headers)
         if wh_response.status_code == 204:
