@@ -270,7 +270,7 @@ class TestInteractionsServer(unittest.TestCase):
             headers={
                 "Content-Type": "application/json",
                 "X-Signature-Ed25519": signature,
-                "X-Timestamp-Utc": timestamp,
+                "X-Signature-Timestamp": timestamp,
             },
             timeout=5,
         )

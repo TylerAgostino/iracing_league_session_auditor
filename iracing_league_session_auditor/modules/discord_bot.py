@@ -439,7 +439,7 @@ def make_http_handler(
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length)
             signature = self.headers.get("X-Signature-Ed25519") or ""
-            timestamp = self.headers.get("X-Timestamp-Utc") or ""
+            timestamp = self.headers.get("X-Signature-Timestamp") or ""
 
             if not verify_signature(config.public_key, signature, timestamp, body):
                 log.warning("Rejected interaction with bad signature")
