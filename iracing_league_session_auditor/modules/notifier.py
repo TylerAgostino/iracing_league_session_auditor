@@ -1,4 +1,5 @@
 import copy
+import json
 import requests
 import logging
 from typing import Any
@@ -139,22 +140,43 @@ class Notifier:
     def __init__(self, webhook_url: str):
         self.webhook_url: str = webhook_url
 
-    def send_notification(self, payload: dict[str, Any]):
+    def send_notification(
+        self, payload: dict[str, Any], files: dict[str, bytes] | None = None
+    ):
+        """
+        Send a webhook payload, optionally attaching files.
+
+        When ``files`` (filename -> contents) is given, the final message of
+        the post is sent as a single multipart execute carrying that message's
+        JSON plus the attachments, so ``attachments://`` image URLs in its
+        embeds resolve. Discord documents the multipart field as
+        ``files[<|filename|>]``.
+        """
         log.info(f"Sending notification to {self.webhook_url}: {payload}")
-        responses = [self._post(chunk) for chunk in split_payload(payload)]
+        chunks = split_payload(payload)
+        responses = []
+        for index, chunk in enumerate(chunks):
+            if files and index == len(chunks) - 1:
+                responses.append(self._post_multipart(chunk, files))
+            else:
+                responses.append(self._post(chunk))
         return responses[-1] if responses else None
 
-    def send_file(self, filename: str, data: bytes, mime_type: str = "image/png"):
-        """Post a webhook message that is just the given file attachment."""
+    def _post_multipart(self, payload: dict, files: dict[str, bytes]):
+        form_files = {
+            f"files[{filename}]": (filename, data, "image/png")
+            for filename, data in files.items()
+        }
         wh_response = requests.post(
-            self.webhook_url,
-            files={f"files[{filename}]": (filename, data, mime_type)},
+            self.webhook_url, data={"payload_json": json.dumps(payload)}, files=form_files
         )
         if wh_response.status_code == 204:
-            log.info(f"File '{filename}' sent to Discord successfully.")
+            log.info(
+                f"Results with {len(files)} attachment(s) sent to Discord successfully."
+            )
         else:
             log.error(
-                f"Failed to send file '{filename}' to Discord: {wh_response.status_code} - {wh_response.text}"
+                f"Failed to send results to Discord: {wh_response.status_code} - {wh_response.text}"
             )
         return wh_response
 

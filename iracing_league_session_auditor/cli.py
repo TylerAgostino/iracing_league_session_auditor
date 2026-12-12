@@ -139,12 +139,22 @@ def run_validation(
                             }
                         ],
                     }
-                    notifier = Notifier(webhook_url)
-                    _ = notifier.send_notification(webhook_content)
+                    files = None
                     if weather_image_enabled():
                         image = build_weather_image(session)
                         if image:
-                            _ = notifier.send_file(WEATHER_IMAGE_FILENAME, image)
+                            # Referenced by the multipart post, so the image
+                            # renders inside the audit message itself.
+                            webhook_content["embeds"].append(
+                                {
+                                    "image": {
+                                        "url": f"attachments://{WEATHER_IMAGE_FILENAME}"
+                                    }
+                                }
+                            )
+                            files = {WEATHER_IMAGE_FILENAME: image}
+                    notifier = Notifier(webhook_url)
+                    _ = notifier.send_notification(webhook_content, files=files)
 
 
 def main():
