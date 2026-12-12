@@ -117,9 +117,9 @@ def split_payload(payload: dict) -> list[dict]:
 
     Payloads without embeds, and payloads whose embeds already fit, are
     returned unchanged as a single message. Top-level keys (``content``,
-    ``username``, ...) stay on the first message only, including
-    ``components`` (interactive buttons belong to the audit message itself,
-    not to continuation chunks).
+    ``username``, ...) stay on the first message only, except
+    ``components``: the interactive button belongs at the end of the post,
+    so it rides on the final message when embeds are split.
     """
     embeds = payload.get("embeds")
     if not embeds or len(embeds) == 0:
@@ -136,6 +136,9 @@ def split_payload(payload: dict) -> list[dict]:
         }
         rest["embeds"] = message
         payloads.append(rest)
+    if "components" in payloads[0]:
+        # End of the post = the final message, not the header.
+        payloads[-1]["components"] = payloads[0].pop("components")
     return payloads
 
 

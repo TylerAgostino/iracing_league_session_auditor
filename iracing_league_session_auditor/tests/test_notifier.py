@@ -450,8 +450,8 @@ class TestNotifierComponents(unittest.TestCase):
         called_url = mock_post.call_args[0][0]
         self.assertEqual(called_url, self.webhook_url)
 
-    def test_split_payload_keeps_components_on_first_message_only(self) -> None:
-        """Oversized embeds split; the button row must not duplicate per chunk."""
+    def test_split_payload_puts_components_on_final_message_only(self) -> None:
+        """Oversized embeds split; the button belongs at the end of the post."""
         line = "x" * 59 + "\n"
         description = line * (9000 // len(line))
         payload = {
@@ -463,8 +463,8 @@ class TestNotifierComponents(unittest.TestCase):
         payloads = split_payload(payload)
 
         self.assertGreater(len(payloads), 1)
-        self.assertEqual(payloads[0]["components"], self.components)
-        for body in payloads[1:]:
+        self.assertEqual(payloads[-1]["components"], self.components)
+        for body in payloads[:-1]:
             self.assertNotIn("components", body)
 
 
