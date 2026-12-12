@@ -477,7 +477,13 @@ def make_http_handler(
 def serve_interactions(
     config: DiscordBotConfig, host: str = "0.0.0.0", port: int = 8090
 ) -> ThreadingHTTPServer:
-    """Start the interactions HTTP server in a background thread."""
+    """
+    Start the interactions HTTP server in a background thread.
+
+    Serves plain HTTP; Discord requires a public HTTPS interactions
+    endpoint, so run it behind a TLS reverse proxy or tunnel and register
+    the proxy's HTTPS URL with the application.
+    """
     server = ThreadingHTTPServer(
         (host, port), make_http_handler(config)
     )
