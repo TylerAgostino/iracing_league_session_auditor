@@ -167,7 +167,8 @@ class TestInteractionFlow(unittest.TestCase):
         response, deferred = self.handler.handle(
             component_interaction(custom_id, values)
         )
-        self.assertEqual(response["type"], discord_bot.DEFERRED_UPDATE_MESSAGE)
+        # Deferred-update ACK must be bare: no data, no flags.
+        self.assertEqual(response, {"type": discord_bot.DEFERRED_UPDATE_MESSAGE})
         assert deferred is not None
         deferred()
 

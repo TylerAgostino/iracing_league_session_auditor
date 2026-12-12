@@ -251,8 +251,15 @@ With a Discord bot configured, each audit message gets a **Post Weather Forecast
 Setup (see `.env.example` for the variable names):
 
 1. Create a [Discord application](https://discord.com/developers/applications) and add a bot user (no gateway intents needed).
-2. Create the `WEBHOOK_URL` webhook **from that application** — application-owned webhooks are required for interactive components.
-3. Invite the bot to your server with **View Channel**, **Send Messages**, and **Attach Files** permissions in the channels that should receive forecast images.
+2. Invite the bot to your server with **View Channel**, **Manage Webhooks**, **Send Messages**, and **Attach Files** permissions in the channels that should receive forecast images.
+3. Create the `WEBHOOK_URL` webhook **as that application** — application-owned webhooks are required for interactive components (server-created webhooks silently drop buttons, and startup validation rejects them). With the bot token:
+   ```bash
+   curl -X POST "https://discord.com/api/v10/channels/<CHANNEL_ID>/webhooks" \
+     -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Session Auditor"}'
+   ```
+   Use the `url` from the response as `WEBHOOK_URL` (the bot token must not be sent to Discord's webhook endpoints).
 4. Set `DISCORD_BOT_TOKEN`, `DISCORD_APPLICATION_ID`, and `DISCORD_PUBLIC_KEY`, and run with `--keep-alive`. The tool serves the interactions endpoint as **plain HTTP** on `INTERACTIONS_PORT` (default 8090). Discord requires a publicly reachable **HTTPS** interactions endpoint, so front it with a TLS reverse proxy or tunnel and register the public HTTPS URL as the application's *Interactions Endpoint URL*—never the `http://…:8090` address itself. For example, with [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/): `cloudflared tunnel --url http://localhost:8090`, then register the issued `https://….trycloudflare.com/` URL, or a Caddy site block `your-domain.com { reverse_proxy auditor:8090 }`. The public key is on the application's General Information page.
 
 If the bot variables are missing, or the tool runs without `--keep-alive`, audit messages are posted exactly as before without the button.

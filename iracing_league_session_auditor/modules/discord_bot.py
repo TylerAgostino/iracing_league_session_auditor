@@ -351,10 +351,10 @@ class InteractionRequestHandler:
             )
         target = channel_id or item.channel_id
         deferred = lambda: self._post_forecast(payload, item, target)
-        return (
-            {"type": DEFERRED_UPDATE_MESSAGE, "data": {"flags": EPHEMERAL}},
-            deferred,
-        )
+        # A flagless deferred update ACKs the component; the message being
+        # edited is already ephemeral (set by the picker response), and that
+        # state carries over to the later PATCH @original edit.
+        return ({"type": DEFERRED_UPDATE_MESSAGE}, deferred)
 
     def _post_forecast(
         self, payload: dict, item: PendingWeatherPost, channel_id: str
