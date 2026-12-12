@@ -7,10 +7,7 @@ CLI entry point for iRacing League Session Auditor
 import argparse
 import logging
 import os
-import re
 import time
-
-import requests
 
 from . import (
     Notifier,
@@ -19,73 +16,57 @@ from . import (
     StateManager,
     iRacingAPIHandler,
 )
-from .modules import discord_bot, weather_forecast
+from .modules import weather_chart, weather_forecast
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-WEBHOOK_URL_RE = re.compile(r"webhooks/(?P<webhook_id>\d+)/(?P<webhook_token>[^/?#]+)")
-DEFAULT_INTERACTIONS_PORT = 8090
+WEATHER_IMAGE_ENV = "POST_WEATHER_IMAGE"
+WEATHER_IMAGE_FILENAME = "weather_forecast.png"
 
 
-def resolve_webhook_channel_id(
-    webhook_url: str, application_id: str
-) -> str | None:
-    """
-    Look up the channel a Discord webhook posts into via the REST API.
-
-    Interactive components only work on webhooks owned by the configured
-    application; any other webhook silently drops the button, so the owner
-    is verified here and resolution fails on mismatch.
-    """
-    match = WEBHOOK_URL_RE.search(webhook_url)
-    if not match:
-        logger.error(f"Could not parse webhook id/token from {webhook_url}")
-        return None
-    url = (
-        f"{discord_bot.DISCORD_API_BASE}/webhooks/"
-        f"{match.group('webhook_id')}/{match.group('webhook_token')}"
+def weather_image_enabled() -> bool:
+    """The forecast image is on by default; POST_WEATHER_IMAGE=false disables it globally."""
+    return os.environ.get(WEATHER_IMAGE_ENV, "true").strip().lower() not in (
+        "false",
+        "0",
+        "no",
+        "off",
     )
-    try:
-        response = requests.get(url, timeout=discord_bot.REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        webhook = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        logger.error(f"Failed to resolve webhook channel: {exc}")
+
+
+def build_weather_image(session: SessionDefinition) -> bytes | None:
+    """
+    Render the session's weather forecast timeline as PNG bytes.
+
+    Returns ``None`` when the session has no forecast or anything goes wrong
+    (fetch, decode, render): the weather image is best-effort and must never
+    block or fail an audit post.
+    """
+    weather = session.get("weather")
+    weather_url = weather.get("weather_url") if isinstance(weather, dict) else None
+    if not isinstance(weather_url, str) or not weather_url:
+        logger.warning("Session has no weather_url; weather image skipped")
         return None
-    if str(webhook.get("application_id")) != str(application_id):
-        logger.error(
-            "WEBHOOK_URL is not owned by the configured Discord application "
-            f"(webhook application_id={webhook.get('application_id')}, "
-            f"expected {application_id}). Interactive components require an "
-            "application-owned webhook; weather forecast buttons disabled."
+    forecast = weather_forecast.fetch_forecast(weather_url)
+    points = forecast.get("points") or []
+    if not points:
+        logger.warning(
+            f"Weather forecast unusable: {forecast.get('errors') or 'no data points'}"
         )
         return None
-    return webhook.get("channel_id")
-
-
-def build_weather_components(
-    session: SessionDefinition, channel_id: str
-) -> list[dict] | None:
-    """Build the weather-post button components for a session, if possible."""
-    weather = session.get("weather")
-    if not isinstance(weather, dict):
-        return None
-    weather_url = weather.get("weather_url")
-    if not isinstance(weather_url, str) or not weather_url:
-        logger.warning("Session has no weather_url; weather button skipped")
-        return None
     session_desc = (
-        session.get("session_desc")
-        or session.get("session_name")
-        or "unknown session"
+        session.get("session_desc") or session.get("session_name") or "unknown session"
     )
-    return discord_bot.weather_button_components(
-        session_desc=session_desc,
-        weather_url=weather_url,
-        channel_id=channel_id,
-        use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
-    )
+    try:
+        return weather_chart.render_forecast_chart(
+            points,
+            title=f"Weather forecast - {session_desc}",
+            use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
+        )
+    except Exception as exc:
+        logger.warning(f"Failed to render weather chart: {exc}")
+        return None
 
 
 def run_validation(
@@ -100,7 +81,6 @@ def run_validation(
     client_secret: str | None = None,
     redirect_uri: str = "http://127.0.0.1:0/callback",
     use_password_flow: bool = False,
-    weather_channel_id: str | None = None,
 ) -> None:
     """
     Run the session validation process.
@@ -117,10 +97,6 @@ def run_validation(
         client_secret: OAuth client secret (required for OAuth flows)
         redirect_uri: OAuth redirect URI
         use_password_flow: If True, use Password Limited Flow; otherwise use Authorization Code Flow
-        weather_channel_id: Channel id the webhook posts into. When set, each
-            audit message gets a "Post Weather Forecast" button that posts the
-            forecast timeline image to a channel of the user's choice
-            (defaulting to this one).
     """
     api_handler = iRacingAPIHandler(
         email=username,
@@ -163,14 +139,12 @@ def run_validation(
                             }
                         ],
                     }
-                    if weather_channel_id:
-                        components = build_weather_components(
-                            session, weather_channel_id
-                        )
-                        if components:
-                            webhook_content["components"] = components
                     notifier = Notifier(webhook_url)
                     _ = notifier.send_notification(webhook_content)
+                    if weather_image_enabled():
+                        image = build_weather_image(session)
+                        if image:
+                            _ = notifier.send_file(WEATHER_IMAGE_FILENAME, image)
 
 
 def main():
@@ -293,33 +267,6 @@ def main():
             )
             return 1
 
-    # Discord weather-post button support. Requires the webhook to be owned
-    # by a Discord app with a bot; the interactions endpoint runs alongside
-    # the validation loop so it can answer button clicks.
-    discord_config = discord_bot.DiscordBotConfig.from_env(os.environ)
-    interactions_server = None
-    weather_channel_id: str | None = None
-    if discord_config is not None:
-        if args.keep_alive:
-            port = int(os.environ.get("INTERACTIONS_PORT", DEFAULT_INTERACTIONS_PORT))
-            interactions_server = discord_bot.serve_interactions(
-                discord_config, port=port
-            )
-        else:
-            logger.warning(
-                "Discord bot configured but --keep-alive is not set; "
-                "weather forecast buttons disabled."
-            )
-        if interactions_server is not None and args.webhook_url:
-            weather_channel_id = resolve_webhook_channel_id(
-                args.webhook_url, discord_config.application_id
-            )
-            if weather_channel_id is None:
-                logger.error(
-                    "Could not resolve the webhook's channel; "
-                    "weather forecast buttons disabled."
-                )
-
     try:
         while True:
             run_validation(
@@ -334,7 +281,6 @@ def main():
                 client_secret=client_secret,
                 redirect_uri=redirect_uri,
                 use_password_flow=use_password_flow,
-                weather_channel_id=weather_channel_id,
             )
             if not args.keep_alive:
                 break
@@ -347,9 +293,6 @@ def main():
 
         traceback.print_exc()
         return 1
-    finally:
-        if interactions_server is not None:
-            interactions_server.shutdown()
 
 
 if __name__ == "__main__":

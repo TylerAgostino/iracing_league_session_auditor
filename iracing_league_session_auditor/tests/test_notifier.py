@@ -50,7 +50,6 @@ from ..modules.notifier import (
     Notifier,
     chunk_text,
     embed_cost,
-    split_payload,
 )
 
 # Set up logging to avoid actual log outputs during tests
@@ -402,70 +401,38 @@ class TestNotifier(unittest.TestCase):
             )
 
 
-class TestNotifierComponents(unittest.TestCase):
-    """Message components must be honored via the with_components query param."""
+class TestNotifierFileUpload(unittest.TestCase):
+    """Weather images must be attached to the channel via multipart uploads."""
 
     def setUp(self) -> None:
         self.webhook_url = "https://discord.com/api/webhooks/1/token"
         self.notifier = Notifier(self.webhook_url)
-        self.components = [
-            {
-                "type": 1,
-                "components": [
-                    {
-                        "type": 2,
-                        "style": 1,
-                        "label": "Post Weather Forecast",
-                        "custom_id": "wf:abc",
-                    }
-                ],
-            }
-        ]
 
     @patch("requests.post")
-    def test_components_sent_with_query_param(self, mock_post) -> None:
+    def test_send_file_posts_multipart_attachment(self, mock_post) -> None:
         mock_post.return_value = MagicMock(status_code=204)
-        payload = {"content": "report", "components": self.components}
 
-        self.notifier.send_notification(payload)
+        self.notifier.send_file("weather_forecast.png", b"png-bytes")
 
         args, kwargs = mock_post.call_args
-        called_url = args[0]
-        self.assertIn("with_components=true", called_url)
-        self.assertIn("?", called_url)
-        self.assertEqual(kwargs["json"]["components"], self.components)
+        self.assertEqual(args[0], self.webhook_url)
+        self.assertNotIn("json", kwargs)
+        (field, (filename, data, mime)), = kwargs["files"].items()
+        self.assertEqual(field, "files[weather_forecast.png]")
+        self.assertEqual(filename, "weather_forecast.png")
+        self.assertEqual(data, b"png-bytes")
+        self.assertEqual(mime, "image/png")
 
     @patch("requests.post")
-    def test_existing_query_param_uses_ampersand(self, mock_post) -> None:
+    def test_send_notification_stays_json(self, mock_post) -> None:
+        """Audit posts are unaffected: plain JSON, no multipart."""
         mock_post.return_value = MagicMock(status_code=204)
-        notifier = Notifier("https://discord.com/api/webhooks/1/token?wait=true")
-        notifier.send_notification({"components": self.components})
-        called_url = mock_post.call_args[0][0]
-        self.assertIn("?wait=true&with_components=true", called_url)
 
-    @patch("requests.post")
-    def test_no_components_keeps_url_clean(self, mock_post) -> None:
-        mock_post.return_value = MagicMock(status_code=204)
         self.notifier.send_notification({"content": "report"})
-        called_url = mock_post.call_args[0][0]
-        self.assertEqual(called_url, self.webhook_url)
 
-    def test_split_payload_puts_components_on_final_message_only(self) -> None:
-        """Oversized embeds split; the button belongs at the end of the post."""
-        line = "x" * 59 + "\n"
-        description = line * (9000 // len(line))
-        payload = {
-            "content": "**VALIDATION FAILED**",
-            "components": self.components,
-            "embeds": [{"title": "Results", "description": description}],
-        }
-
-        payloads = split_payload(payload)
-
-        self.assertGreater(len(payloads), 1)
-        self.assertEqual(payloads[-1]["components"], self.components)
-        for body in payloads[:-1]:
-            self.assertNotIn("components", body)
+        _, kwargs = mock_post.call_args
+        self.assertNotIn("files", kwargs)
+        self.assertEqual(kwargs["json"], {"content": "report"})
 
 
 class TestNotifierEmbedSplitting(unittest.TestCase):

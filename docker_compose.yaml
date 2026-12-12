@@ -9,15 +9,7 @@ services:
       - IRACING_CLIENT_ID=${IRACING_CLIENT_ID}
       - IRACING_CLIENT_SECRET=${IRACING_CLIENT_SECRET}
       - WEBHOOK_URL=${WEBHOOK_URL:-""}
-      - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-""}
-      - DISCORD_APPLICATION_ID=${DISCORD_APPLICATION_ID:-""}
-      - DISCORD_PUBLIC_KEY=${DISCORD_PUBLIC_KEY:-""}
-      - INTERACTIONS_PORT=${INTERACTIONS_PORT:-8090}
-    ports:
-      # Plain HTTP interactions endpoint. Discord requires a public HTTPS
-      # endpoint: put a TLS reverse proxy or tunnel (cloudflared, Caddy,
-      # nginx) in front and register its HTTPS URL, not this port directly.
-      - "${INTERACTIONS_PORT:-8090}:${INTERACTIONS_PORT:-8090}"
+      - POST_WEATHER_IMAGE=${POST_WEATHER_IMAGE:-true}
     volumes:
       - auditor_data:/data
     command: >

@@ -117,9 +117,7 @@ def split_payload(payload: dict) -> list[dict]:
 
     Payloads without embeds, and payloads whose embeds already fit, are
     returned unchanged as a single message. Top-level keys (``content``,
-    ``username``, ...) stay on the first message only, except
-    ``components``: the interactive button belongs at the end of the post,
-    so it rides on the final message when embeds are split.
+    ``username``, ...) stay on the first message only.
     """
     embeds = payload.get("embeds")
     if not embeds or len(embeds) == 0:
@@ -131,14 +129,9 @@ def split_payload(payload: dict) -> list[dict]:
 
     payloads = [{**payload, "embeds": messages[0]}]
     for message in messages[1:]:
-        rest = {
-            k: v for k, v in payload.items() if k not in ("content", "components")
-        }
+        rest = {k: v for k, v in payload.items() if k != "content"}
         rest["embeds"] = message
         payloads.append(rest)
-    if "components" in payloads[0]:
-        # End of the post = the final message, not the header.
-        payloads[-1]["components"] = payloads[0].pop("components")
     return payloads
 
 
@@ -151,14 +144,23 @@ class Notifier:
         responses = [self._post(chunk) for chunk in split_payload(payload)]
         return responses[-1] if responses else None
 
+    def send_file(self, filename: str, data: bytes, mime_type: str = "image/png"):
+        """Post a webhook message that is just the given file attachment."""
+        wh_response = requests.post(
+            self.webhook_url,
+            files={f"files[{filename}]": (filename, data, mime_type)},
+        )
+        if wh_response.status_code == 204:
+            log.info(f"File '{filename}' sent to Discord successfully.")
+        else:
+            log.error(
+                f"Failed to send file '{filename}' to Discord: {wh_response.status_code} - {wh_response.text}"
+            )
+        return wh_response
+
     def _post(self, payload: dict):
         headers = {"Content-Type": "application/json"}
-        url = self.webhook_url
-        if payload.get("components"):
-            # Discord ignores the components field unless asked to honor it.
-            url += "&" if "?" in url else "?"
-            url += "with_components=true"
-        wh_response = requests.post(url, json=payload, headers=headers)
+        wh_response = requests.post(self.webhook_url, json=payload, headers=headers)
         if wh_response.status_code == 204:
             log.info("Results sent to Discord successfully.")
         else:
