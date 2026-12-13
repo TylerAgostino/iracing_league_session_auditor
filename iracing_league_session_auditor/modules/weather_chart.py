@@ -62,9 +62,9 @@ SEGMENT_COLORS = {
 }
 DEFAULT_SEGMENT_COLOR = "#8892b0"
 
-# Right margin reserved for the offset secondary-temperature axis (its spine
-# sits outward of the percent axis, where tight_layout would not account).
-_RIGHT_RESERVE = 0.88
+# Both temperature scales sit left of the plot (the secondary one outside the
+# primary), so only the vertical band for the title is reserved.
+_LAYOUT_RECT = (0, 0, 1, 0.985)
 
 
 def _time_values(points: list[dict]) -> list:
@@ -231,7 +231,7 @@ def _render_panels(
     else:
         precip_axis.set_xlabel("Minutes from session start")
 
-    fig.tight_layout(rect=(0, 0, _RIGHT_RESERVE, 0.985))
+    fig.tight_layout(rect=_LAYOUT_RECT)
     return fig, axes
 
 
@@ -241,17 +241,19 @@ def _add_other_temp_unit(
     """Add a temperature axis in the unit the left axis does not show."""
     other_axis = temp_axis.twinx()
     lower, upper = temp_axis.get_ylim()
-    if use_fahrenheit:  # left axis is F; right offset axis shows C
+    if use_fahrenheit:  # primary axis is F; offset axis shows C
         other_axis.set_ylim((lower - 32) * 5 / 9, (upper - 32) * 5 / 9)
         other_label = "Temperature (C)"
-    else:  # left axis is C; right offset axis shows F
+    else:  # primary axis is C; offset axis shows F
         other_axis.set_ylim(lower * 9 / 5 + 32, upper * 9 / 5 + 32)
         other_label = "Temperature (F)"
-    other_axis.set_ylabel(other_label, color=TEMP_COLOR)
+    other_axis.yaxis.set_ticks_position("left")
+    other_axis.yaxis.set_label_position("left")
+    other_axis.spines["right"].set_visible(False)
+    other_axis.spines["left"].set_position(("outward", 46))
+    other_axis.spines["left"].set_color(TEMP_COLOR)
+    other_axis.set_ylabel(other_label, color=TEMP_COLOR, labelpad=8)
     other_axis.tick_params(axis="y", colors=TEMP_COLOR)
-    other_axis.spines["right"].set_position(("outward", 46))
-    other_axis.spines["right"].set_color(TEMP_COLOR)
-    other_axis.yaxis.labelpad = 8
 
 
 def _draw_schedule(
