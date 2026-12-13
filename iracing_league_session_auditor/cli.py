@@ -5,9 +5,11 @@ CLI entry point for iRacing League Session Auditor
 """
 
 import argparse
+import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 
 from . import (
     Notifier,
@@ -23,6 +25,55 @@ logger = logging.getLogger(__name__)
 
 WEATHER_IMAGE_ENV = "POST_WEATHER_IMAGE"
 WEATHER_IMAGE_FILENAME = "weather_forecast.png"
+WEATHER_DEBUG_DIR_ENV = "WEATHER_DEBUG_DIR"
+
+
+def _dump_forecast_debug(
+    session: SessionDefinition, forecast: dict, schedule: list[dict]
+) -> None:
+    """
+    Record one weather observation - wall-clock capture time, the session's
+    raw weather block, and the forecast frames - into WEATHER_DEBUG_DIR.
+
+    The keep-alive loop re-fetches every interval, so the files accumulate
+    as a time series: the evidence needed to establish how subsession start
+    offsets and forecast frame timestamps relate to wall clock when
+    ``simulated_time_multiplier`` != 1. Never called unless the env var is
+    set; best-effort, never breaks an audit.
+    """
+    debug_dir = os.environ.get(WEATHER_DEBUG_DIR_ENV)
+    if not debug_dir:
+        return
+    weather = session.get("weather") or {}
+    captured = datetime.now(timezone.utc)
+    url = weather.get("weather_url")
+    record = {
+        "captured_utc": captured.isoformat(),
+        "session_id": session.get("session_id"),
+        "session_name": session.get("session_name") or session.get("session_desc"),
+        "launch_at": session.get("launch_at"),
+        "weather": {key: value for key, value in weather.items() if key != "weather_url"},
+        "weather_url_path": url.split("?", 1)[0] if isinstance(url, str) else None,
+        "schedule": schedule,
+        "forecast_errors": forecast.get("errors"),
+        "frames": [
+            {
+                "min": point.get("minutes_from_start"),
+                "ts": point.get("timestamp"),
+                "tod": point.get("time_of_day"),
+                "sun_up": point.get("is_sun_up"),
+                "aff": point.get("affects_session"),
+            }
+            for point in forecast.get("points") or []
+        ],
+    }
+    filename = (
+        f"{session.get('session_id') or 'unknown'}_{captured:%Y%m%dT%H%M%SZ}.json"
+    )
+    os.makedirs(debug_dir, exist_ok=True)
+    with open(os.path.join(debug_dir, filename), "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=1)
+    logger.info(f"Weather debug observation recorded: {filename}")
 
 
 def weather_image_enabled() -> bool:
@@ -58,12 +109,17 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
     session_desc = (
         session.get("session_desc") or session.get("session_name") or "unknown session"
     )
+    schedule = weather_forecast.session_schedule(session)
+    try:
+        _dump_forecast_debug(session, forecast, schedule)
+    except OSError as exc:
+        logger.warning(f"Failed to write weather debug dump: {exc}")
     try:
         return weather_chart.render_forecast_chart(
             points,
             title=f"Weather forecast - {session_desc}",
             use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
-            schedule=weather_forecast.session_schedule(session),
+            schedule=schedule,
         )
     except Exception as exc:
         logger.warning(f"Failed to render weather chart: {exc}")
