@@ -59,12 +59,42 @@ class TestRenderForecastChart(unittest.TestCase):
         png = weather_chart.render_forecast_chart(points, title="Sparse")
         self.assertTrue(png.startswith(PNG_MAGIC))
 
-    def test_fahrenheit_axis_labels(self):
-        # Fahrenheit rendering must not crash and must convert values.
-        png = weather_chart.render_forecast_chart(
-            fixture_points(), title="F", use_fahrenheit=True
+    def test_consolidated_panel_layout(self):
+        # Two panels: temp (F left axis) + shared % axis for humidity/cloud +
+        # offset C axis, and a precip panel with its chance axis.
+        fig, axes = weather_chart._render_panels(
+            fixture_points(),
+            weather_chart._time_values(fixture_points()),
+            True,
+            "Layout",
+            use_fahrenheit=True,
         )
-        self.assertTrue(png.startswith(PNG_MAGIC))
+        try:
+            self.assertEqual(len(axes), 2)
+            self.assertEqual(axes[0].get_ylabel(), "Temperature (F)")
+            self.assertEqual(axes[1].get_ylabel(), "Precip rate (mm/hr)")
+            ylabels = [axis.get_ylabel() for axis in fig.axes]
+            self.assertIn("Humidity / cloud (%)", ylabels)
+            self.assertIn("Temperature (C)", ylabels)
+            self.assertIn("Precip chance (%)", ylabels)
+        finally:
+            plt.close(fig)
+
+    def test_consolidated_panel_layout_metric_primary(self):
+        # Celsius-primary sessions flip the temperature axes.
+        fig, _ = weather_chart._render_panels(
+            fixture_points(),
+            weather_chart._time_values(fixture_points()),
+            True,
+            "Layout",
+            use_fahrenheit=False,
+        )
+        try:
+            ylabels = [axis.get_ylabel() for axis in fig.axes]
+            self.assertIn("Temperature (C)", ylabels)
+            self.assertIn("Temperature (F)", ylabels)
+        finally:
+            plt.close(fig)
 
     def test_empty_points_raise(self):
         with self.assertRaises(ValueError):

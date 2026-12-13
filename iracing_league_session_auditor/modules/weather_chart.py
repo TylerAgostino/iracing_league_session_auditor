@@ -1,10 +1,12 @@
 """
 Render a weather forecast timeline as a PNG image.
 
-Produces a four-panel chart (temperature, humidity, cloud cover,
-precipitation) sharing a single time axis, built from the normalized points
-of ``weather_forecast.parse_forecast``. The output is PNG bytes ready to
-attach to a Discord message.
+Produces a two-panel chart sharing a single time axis, built from the
+normalized points of ``weather_forecast.parse_forecast``. The top panel
+combines temperature (both Celsius and Fahrenheit on separate axes) with
+humidity and cloud cover on a shared percent axis; the bottom panel shows
+precipitation rate and chance. The output is PNG bytes ready to attach to a
+Discord message.
 """
 
 import io
@@ -22,7 +24,7 @@ from . import weather_forecast  # noqa: E402
 
 log = logging.getLogger(__name__)
 
-FIGSIZE = (10, 11)
+FIGSIZE = (10, 7)
 DPI = 110
 
 # Dark-mode styling: the image lands in Discord embeds, usually viewed in a
@@ -59,6 +61,10 @@ SEGMENT_COLORS = {
     "Race": "#58d5a5",
 }
 DEFAULT_SEGMENT_COLOR = "#8892b0"
+
+# Right margin reserved for the offset secondary-temperature axis (its spine
+# sits outward of the percent axis, where tight_layout would not account).
+_RIGHT_RESERVE = 0.88
 
 
 def _time_values(points: list[dict]) -> list:
@@ -106,12 +112,9 @@ def render_forecast_chart(
 
     times = _time_values(points)
     is_datetimes = isinstance(times[0], datetime)
-    temp_label = "Temperature (F)" if use_fahrenheit else "Temperature (C)"
 
     with plt.rc_context(DARK_STYLE):
-        fig, axes = _render_panels(
-            points, times, is_datetimes, temp_label, title, use_fahrenheit
-        )
+        fig, axes = _render_panels(points, times, is_datetimes, title, use_fahrenheit)
         _draw_schedule(axes, times, points, schedule)
         buffer = io.BytesIO()
         fig.savefig(buffer, format="png", dpi=DPI)
@@ -123,70 +126,98 @@ def _render_panels(
     points: list[dict],
     times: list,
     is_datetimes: bool,
-    temp_label: str,
     title: str,
     use_fahrenheit: bool,
 ):
-    """Build the four forecast panels; returns (fig, axes)."""
-    fig, axes = plt.subplots(4, 1, sharex=True, figsize=FIGSIZE)
+    """Build the temperature/percent and precipitation panels; returns (fig, axes)."""
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=FIGSIZE)
     fig.suptitle(title, fontsize=14)
+    temp_axis, precip_axis = axes
 
-    # Temperature panel.
-    temp_times, temps = _series(
-        times,
-        [
-            weather_forecast.convert_temp(p.get("temp_c"), use_fahrenheit)
-            for p in points
-        ],
+    # Top panel: temperature on the left axis in the session's native unit,
+    # the other temperature unit on an offset axis, humidity and cloud on a
+    # shared percent axis.
+    temps = [
+        weather_forecast.convert_temp(p.get("temp_c"), use_fahrenheit)
+        for p in points
+    ]
+    temp_times, temp_values = _series(times, temps)
+    primary_unit = "F" if use_fahrenheit else "C"
+    temp_axis.plot(
+        temp_times,
+        temp_values,
+        marker="o",
+        markersize=3,
+        color=TEMP_COLOR,
+        label=f"Temperature ({primary_unit})",
     )
-    axes[0].plot(temp_times, temps, marker="o", markersize=3, color=TEMP_COLOR)
-    axes[0].set_ylabel(temp_label)
-    axes[0].grid(alpha=0.3)
+    temp_axis.set_ylabel(f"Temperature ({primary_unit})", color=TEMP_COLOR)
+    temp_axis.tick_params(axis="y", colors=TEMP_COLOR)
+    temp_axis.grid(alpha=0.3)
 
-    # Humidity panel.
-    _fill_panel(axes[1], times, [p.get("humidity_pct") for p in points], HUMIDITY_COLOR)
-    axes[1].set_ylabel("Humidity (%)")
-    axes[1].set_ylim(0, 105)
-    axes[1].grid(alpha=0.3)
+    percent_axis = temp_axis.twinx()
+    _fill_panel(
+        percent_axis,
+        times,
+        [p.get("humidity_pct") for p in points],
+        HUMIDITY_COLOR,
+        label="Humidity (%)",
+    )
+    _fill_panel(
+        percent_axis,
+        times,
+        [p.get("cloud_pct") for p in points],
+        CLOUD_COLOR,
+        label="Cloud cover (%)",
+    )
+    percent_axis.set_ylabel("Humidity / cloud (%)")
+    percent_axis.set_ylim(0, 105)
 
-    # Cloud coverage panel.
-    _fill_panel(axes[2], times, [p.get("cloud_pct") for p in points], CLOUD_COLOR)
-    axes[2].set_ylabel("Cloud cover (%)")
-    axes[2].set_ylim(0, 105)
-    axes[2].grid(alpha=0.3)
+    _add_other_temp_unit(fig, temp_axis, percent_axis, use_fahrenheit)
 
-    # Precipitation panel: rate bars + chance line on a secondary axis.
+    # Draw temperature above the twin-axis fills instead of buried under them.
+    temp_axis.set_zorder(percent_axis.get_zorder() + 1)
+    temp_axis.patch.set_visible(False)
+    temp_lines, temp_labels = temp_axis.get_legend_handles_labels()
+    percent_lines, percent_labels = percent_axis.get_legend_handles_labels()
+    temp_axis.legend(
+        temp_lines + percent_lines,
+        temp_labels + percent_labels,
+        loc="lower right",
+    )
+
+    # Bottom panel: precip rate bars + chance line on a secondary axis.
     precip = [p.get("precip_mm_per_hr") or 0.0 for p in points]
     bar_kwargs: dict = {"align": "center" if is_datetimes else "edge"}
     if is_datetimes and len(points) > 1:
         span = abs(times[1] - times[0]).total_seconds() / 86400.0
         bar_kwargs["width"] = max(span * 0.8, 0.001)
-    axes[3].bar(times, precip, color=PRECIP_COLOR, alpha=0.8, **bar_kwargs)
-    axes[3].set_ylabel("Precip rate (mm/hr)")
-    axes[3].set_ylim(0, max(max(precip) * 1.2, 0.1))
-    axes[3].grid(alpha=0.3)
+    precip_axis.bar(times, precip, color=PRECIP_COLOR, alpha=0.8, **bar_kwargs)
+    precip_axis.set_ylabel("Precip rate (mm/hr)")
+    precip_axis.set_ylim(0, max(max(precip) * 1.2, 0.1))
+    precip_axis.grid(alpha=0.3)
 
-    chance_axis = axes[3].twinx()
+    chance_axis = precip_axis.twinx()
     chance_times, chance = _series(
         times, [p.get("precip_chance_pct") for p in points]
     )
     chance_axis.plot(chance_times, chance, color=CHANCE_COLOR, label="Precip chance (%)")
     chance_axis.set_ylabel("Precip chance (%)")
     chance_axis.set_ylim(0, 105)
-    lines, labels = axes[3].get_legend_handles_labels()
+    lines, labels = precip_axis.get_legend_handles_labels()
     chance_lines, chance_labels = chance_axis.get_legend_handles_labels()
-    axes[3].legend(lines + chance_lines, labels + chance_labels, loc="upper left")
+    precip_axis.legend(lines + chance_lines, labels + chance_labels, loc="upper left")
 
     # Mark session start (time_offset 0) on every panel.
     session_start = _session_start(times, points)
     if session_start is not None:
-        for axis in axes:
+        for axis in (temp_axis, percent_axis, precip_axis, chance_axis):
             axis.axvline(
                 session_start, color=SESSION_START_COLOR, linestyle="--", linewidth=1
             )
-        axes[0].annotate(
+        temp_axis.annotate(
             "session start",
-            xy=(session_start, axes[0].get_ylim()[1]),
+            xy=(session_start, temp_axis.get_ylim()[1]),
             xytext=(6, 32),
             textcoords="offset points",
             fontsize=8,
@@ -194,14 +225,33 @@ def _render_panels(
         )
 
     if is_datetimes:
-        axes[3].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
-        axes[3].xaxis.set_major_locator(mdates.AutoDateLocator())
+        precip_axis.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        precip_axis.xaxis.set_major_locator(mdates.AutoDateLocator())
         fig.autofmt_xdate(rotation=30)
     else:
-        axes[3].set_xlabel("Minutes from session start")
+        precip_axis.set_xlabel("Minutes from session start")
 
-    fig.tight_layout(rect=(0, 0, 1, 0.985))
+    fig.tight_layout(rect=(0, 0, _RIGHT_RESERVE, 0.985))
     return fig, axes
+
+
+def _add_other_temp_unit(
+    fig, temp_axis, percent_axis, use_fahrenheit: bool
+) -> None:
+    """Add a temperature axis in the unit the left axis does not show."""
+    other_axis = temp_axis.twinx()
+    lower, upper = temp_axis.get_ylim()
+    if use_fahrenheit:  # left axis is F; right offset axis shows C
+        other_axis.set_ylim((lower - 32) * 5 / 9, (upper - 32) * 5 / 9)
+        other_label = "Temperature (C)"
+    else:  # left axis is C; right offset axis shows F
+        other_axis.set_ylim(lower * 9 / 5 + 32, upper * 9 / 5 + 32)
+        other_label = "Temperature (F)"
+    other_axis.set_ylabel(other_label, color=TEMP_COLOR)
+    other_axis.tick_params(axis="y", colors=TEMP_COLOR)
+    other_axis.spines["right"].set_position(("outward", 46))
+    other_axis.spines["right"].set_color(TEMP_COLOR)
+    other_axis.yaxis.labelpad = 8
 
 
 def _draw_schedule(
@@ -248,13 +298,15 @@ def _series(times: list, values: list):
     return [p[0] for p in pairs], [p[1] for p in pairs]
 
 
-def _fill_panel(axis, times: list, values: list, color: str) -> None:
+def _fill_panel(
+    axis, times: list, values: list, color: str, label: str | None = None
+) -> None:
     """Plot a filled area series, tolerating missing values."""
     series_times, series_values = _series(times, values)
     if not series_times:
         return
     axis.fill_between(series_times, series_values, color=color, alpha=0.4)
-    axis.plot(series_times, series_values, color=color)
+    axis.plot(series_times, series_values, color=color, label=label)
 
 
 def _session_start(times: list, points: list[dict]) -> object:
