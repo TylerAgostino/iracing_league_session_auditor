@@ -248,6 +248,109 @@ class TestSessionSchedule(unittest.TestCase):
             [{"label": "Race", "start_min": 0, "length_min": 20}],
         )
 
+    def _heat_session(self):
+        # Real "No Quali Monday Night" payload shape.
+        return {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 75,
+                "qual_length_minutes": 0,
+                "pre_main_practice_length_minutes": 0,
+                "heat_length_minutes": 15,
+                "consolation_run_always": True,
+                "consolation_first_session_length_minutes": 15,
+                "main_length_minutes": 15,
+            },
+        }
+
+    def test_simulated_time_offsets_reanchor_starts_with_gaps(self):
+        # Real weather block (multiplier 1): subsessions after the first
+        # start at 85, 115 and 175 schedule minutes, leaving lobby gaps
+        # between the config phases.
+        session = self._heat_session()
+        session["weather"] = {
+            "simulated_time_multiplier": 1,
+            "simulated_time_offsets": [85, 115, 175],
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0.0, "length_min": 75},
+                {"label": "Heats", "start_min": 85.0, "length_min": 15},
+                {"label": "Consolation", "start_min": 115.0, "length_min": 15},
+                {"label": "Feature", "start_min": 175.0, "length_min": 15},
+            ],
+        )
+
+    def test_simulated_time_offsets_count_mismatch_keeps_contiguous(self):
+        # Offsets that do not pair one-to-one with the derived segments
+        # cannot be trusted to label the same run order: keep config order.
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, 115]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_simulated_time_offsets_must_increase(self):
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [115, 85, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_simulated_time_offsets_must_be_numeric(self):
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, True, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_single_segment_session_needs_no_offsets(self):
+        session = {"race_length": 30, "weather": {"simulated_time_offsets": []}}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Race", "start_min": 0.0, "length_min": 30}],
+        )
+
+    def test_time_acceleration_omits_schedule_bands_with_warning(self):
+        # multiplier != 1 means subsession wall-clock timing on the
+        # forecast timeline is undefined by any public contract: no
+        # placement is invented, bands are dropped and the reason logged.
+        session = self._heat_session()
+        session["weather"] = {
+            "simulated_time_multiplier": 2,
+            "simulated_time_offsets": [85, 115, 175],
+        }
+        # Patches the logger method rather than assertLogs: other test
+        # modules disable logging process-wide, which would swallow it.
+        with patch.object(weather_forecast.log, "warning") as warn:
+            schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(schedule, [])
+        self.assertTrue(warn.called)
+        self.assertIn("simulated_time_multiplier", warn.call_args.args[0])
+        self.assertEqual(warn.call_args.args[1], 2)
+
+    def test_time_acceleration_omits_schedule_even_without_offsets(self):
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_multiplier": 3}
+        with patch.object(weather_forecast.log, "warning") as warn:
+            self.assertEqual(weather_forecast.session_schedule(session), [])
+        self.assertTrue(warn.called)
+
+    def test_offsets_ignored_without_explicit_real_time_multiplier(self):
+        # Raw offset consumption is only verified at multiplier 1; with the
+        # field absent, fall back to the config-contiguous baseline rather
+        # than trusting unverified offsets.
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, 115, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

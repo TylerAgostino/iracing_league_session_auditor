@@ -206,6 +206,12 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     heats collapse to a single block since the payload exposes heat length,
     not a heat count. Non-heat qualifying only occupies its own slot when
     ``lone_qualify`` is set; otherwise it is part of the practice window.
+
+    Config-derived lengths are contiguous by nature, but real sessions have
+    lobby/cooldown gaps between subsessions; ``_apply_simulated_start_offsets``
+    re-anchors the segment starts with the payload's own subsession start
+    offsets when they are verifiably usable, and omits the schedule
+    entirely when time acceleration makes their placement undefined.
     """
     segments: list[dict[str, Any]] = []
     offset = 0
@@ -229,7 +235,7 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
         ):
             add("Consolation", heat_info.get("consolation_first_session_length_minutes"))
         add("Feature", heat_info.get("main_length_minutes"))
-        return segments
+        return _apply_simulated_start_offsets(segments, session)
 
     add("Warmup", session.get("warmup_length"))
     add("Practice", session.get("practice_length"))
@@ -237,6 +243,60 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
         add("Qualifying", session.get("qualify_length"))
     add("Race", session.get("race_length"))
 
+    return _apply_simulated_start_offsets(segments, session)
+
+
+def _apply_simulated_start_offsets(
+    segments: list[dict[str, Any]], session: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """
+    Re-anchor segment starts with ``weather.simulated_time_offsets``.
+
+    The weather block of a session payload lists, in minutes from session
+    start, where each subsession after the first begins — lobby gaps
+    between the configured phase lengths included. iRacing publishes no
+    contract for these fields, so they are consumed raw, exactly as every
+    public client (Aydsko, the php/node/python SDKs, session-posting
+    bots) does, and only when ``simulated_time_multiplier`` is 1 — the
+    rate actually verified against a real payload. When the offsets pair
+    one-to-one with the derived segments (exactly one per segment after
+    the first, strictly increasing) they become the starts; lengths stay
+    as configured, so the slack between one segment's end and the next
+    segment's start renders as a gap. Any other shape (count mismatch,
+    non-numeric, not increasing) keeps the contiguous config placement.
+
+    When the multiplier is present and not 1, time acceleration is
+    active: subsession wall-clock timing on the forecast timeline is then
+    undefined by any public contract, so no band placement is invented —
+    the schedule is omitted (the chart renders without bands) and a
+    warning records why.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return segments
+    multiplier = weather.get("simulated_time_multiplier")
+    has_multiplier = isinstance(multiplier, int) and not isinstance(multiplier, bool)
+    if has_multiplier and multiplier != 1:
+        log.warning(
+            "simulated_time_multiplier=%s: time acceleration active, subsession "
+            "timing on the forecast timeline is undefined by public contracts; "
+            "omitting schedule bands",
+            multiplier,
+        )
+        return []
+    offsets = weather.get("simulated_time_offsets")
+    if (
+        multiplier != 1
+        or not isinstance(offsets, list)
+        or len(offsets) != len(segments) - 1
+        or any(isinstance(o, bool) or not isinstance(o, (int, float)) for o in offsets)
+    ):
+        return segments
+    starts = [0.0] + [float(o) for o in offsets]
+    if any(current <= previous for previous, current in zip(starts, starts[1:])):
+        return segments
+    for segment, start in zip(segments, starts):
+        segment["start_min"] = start
     return segments
 
 
