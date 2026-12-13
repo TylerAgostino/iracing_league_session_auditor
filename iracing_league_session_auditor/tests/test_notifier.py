@@ -401,6 +401,80 @@ class TestNotifier(unittest.TestCase):
             )
 
 
+class TestNotifierFileUpload(unittest.TestCase):
+    """The forecast image must ride inside the audit post as one multipart execute."""
+
+    def setUp(self) -> None:
+        self.webhook_url = "https://discord.com/api/webhooks/1/token"
+        self.notifier = Notifier(self.webhook_url)
+        self.image_payload = {
+            "content": "audit",
+            "embeds": [
+                {"description": "report"},
+                {"image": {"url": "attachment://weather_forecast.png"}},
+            ],
+        }
+        self.files = {"weather_forecast.png": b"png-bytes"}
+
+    @patch("requests.post")
+    def test_image_and_audit_post_as_one_multipart_message(self, mock_post) -> None:
+        mock_post.return_value = MagicMock(status_code=204)
+
+        self.notifier.send_notification(self.image_payload, files=self.files)
+
+        mock_post.assert_called_once()
+        args, kwargs = mock_post.call_args
+        self.assertEqual(args[0], self.webhook_url)
+        self.assertNotIn("json", kwargs)
+        sent = json.loads(kwargs["data"]["payload_json"])
+        self.assertEqual(sent, self.image_payload)
+        (field, (filename, data, mime)), = kwargs["files"].items()
+        self.assertEqual(field, "files[0]")
+        self.assertEqual(filename, "weather_forecast.png")
+        self.assertEqual(data, b"png-bytes")
+        self.assertEqual(mime, "image/png")
+
+    @patch("requests.post")
+    def test_split_audit_attaches_image_to_final_request_only(self, mock_post) -> None:
+        mock_post.return_value = MagicMock(status_code=204)
+        line = "x" * 59 + "\n"
+        payload = {
+            "content": "audit",
+            "embeds": [
+                {"description": line * (9000 // len(line))},
+                {"image": {"url": "attachment://weather_forecast.png"}},
+            ],
+        }
+
+        self.notifier.send_notification(payload, files=self.files)
+
+        self.assertGreater(mock_post.call_count, 1)
+        calls = mock_post.call_args_list
+        for call in calls[:-1]:
+            self.assertNotIn("files", call.kwargs)
+        final = calls[-1]
+        (field, (_, data, _)), = final.kwargs["files"].items()
+        self.assertEqual(field, "files[0]")
+        self.assertEqual(data, b"png-bytes")
+        sent = json.loads(final.kwargs["data"]["payload_json"])
+        self.assertIn(
+            "attachment://weather_forecast.png",
+            json.dumps(sent),
+            "the attachment:// embed must share the request carrying the file",
+        )
+
+    @patch("requests.post")
+    def test_send_notification_without_files_stays_json(self, mock_post) -> None:
+        """Audit posts without an image are unaffected: plain JSON."""
+        mock_post.return_value = MagicMock(status_code=204)
+
+        self.notifier.send_notification({"content": "report"})
+
+        _, kwargs = mock_post.call_args
+        self.assertNotIn("files", kwargs)
+        self.assertEqual(kwargs["json"], {"content": "report"})
+
+
 class TestNotifierEmbedSplitting(unittest.TestCase):
     """Test that oversized embeds are split instead of rejected by Discord."""
 

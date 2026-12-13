@@ -1,6 +1,8 @@
 import copy
+import json
 import requests
 import logging
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -138,11 +140,46 @@ class Notifier:
     def __init__(self, webhook_url: str):
         self.webhook_url: str = webhook_url
 
-    def send_notification(self, payload: dict[str, str | dict[str, str | int]]):
-        # Placeholder for sending notification logic
+    def send_notification(
+        self, payload: dict[str, Any], files: dict[str, bytes] | None = None
+    ):
+        """
+        Send a webhook payload, optionally attaching files.
+
+        When ``files`` (filename -> contents) is given, the final message of
+        the post is sent as a single multipart execute carrying that message's
+        JSON plus the attachments, so ``attachment://`` image URLs in its
+        embeds resolve. Multipart parts are named ``files[0]``, ``files[1]``,
+        ... with the real filename in the part headers (Discord reference:
+        "Image Formatting").
+        """
         log.info(f"Sending notification to {self.webhook_url}: {payload}")
-        responses = [self._post(chunk) for chunk in split_payload(payload)]
+        chunks = split_payload(payload)
+        responses = []
+        for index, chunk in enumerate(chunks):
+            if files and index == len(chunks) - 1:
+                responses.append(self._post_multipart(chunk, files))
+            else:
+                responses.append(self._post(chunk))
         return responses[-1] if responses else None
+
+    def _post_multipart(self, payload: dict, files: dict[str, bytes]):
+        form_files = {
+            f"files[{index}]": (filename, data, "image/png")
+            for index, (filename, data) in enumerate(files.items())
+        }
+        wh_response = requests.post(
+            self.webhook_url, data={"payload_json": json.dumps(payload)}, files=form_files
+        )
+        if wh_response.status_code == 204:
+            log.info(
+                f"Results with {len(files)} attachment(s) sent to Discord successfully."
+            )
+        else:
+            log.error(
+                f"Failed to send results to Discord: {wh_response.status_code} - {wh_response.text}"
+            )
+        return wh_response
 
     def _post(self, payload: dict):
         headers = {"Content-Type": "application/json"}

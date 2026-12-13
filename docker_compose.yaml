@@ -9,6 +9,7 @@ services:
       - IRACING_CLIENT_ID=${IRACING_CLIENT_ID}
       - IRACING_CLIENT_SECRET=${IRACING_CLIENT_SECRET}
       - WEBHOOK_URL=${WEBHOOK_URL:-""}
+      - POST_WEATHER_IMAGE=${POST_WEATHER_IMAGE:-true}
     volumes:
       - auditor_data:/data
     command: >

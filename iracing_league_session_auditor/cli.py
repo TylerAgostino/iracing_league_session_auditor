@@ -16,9 +16,58 @@ from . import (
     StateManager,
     iRacingAPIHandler,
 )
+from .modules import weather_chart, weather_forecast
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+WEATHER_IMAGE_ENV = "POST_WEATHER_IMAGE"
+WEATHER_IMAGE_FILENAME = "weather_forecast.png"
+
+
+def weather_image_enabled() -> bool:
+    """The forecast image is on by default; POST_WEATHER_IMAGE=false disables it globally."""
+    return os.environ.get(WEATHER_IMAGE_ENV, "true").strip().lower() not in (
+        "false",
+        "0",
+        "no",
+        "off",
+    )
+
+
+def build_weather_image(session: SessionDefinition) -> bytes | None:
+    """
+    Render the session's weather forecast timeline as PNG bytes.
+
+    Returns ``None`` when the session has no forecast or anything goes wrong
+    (fetch, decode, render): the weather image is best-effort and must never
+    block or fail an audit post.
+    """
+    weather = session.get("weather")
+    weather_url = weather.get("weather_url") if isinstance(weather, dict) else None
+    if not isinstance(weather_url, str) or not weather_url:
+        logger.warning("Session has no weather_url; weather image skipped")
+        return None
+    forecast = weather_forecast.fetch_forecast(weather_url)
+    points = forecast.get("points") or []
+    if not points:
+        logger.warning(
+            f"Weather forecast unusable: {forecast.get('errors') or 'no data points'}"
+        )
+        return None
+    session_desc = (
+        session.get("session_desc") or session.get("session_name") or "unknown session"
+    )
+    try:
+        return weather_chart.render_forecast_chart(
+            points,
+            title=f"Weather forecast - {session_desc}",
+            use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
+            schedule=weather_forecast.session_schedule(session),
+        )
+    except Exception as exc:
+        logger.warning(f"Failed to render weather chart: {exc}")
+        return None
 
 
 def run_validation(
@@ -91,8 +140,22 @@ def run_validation(
                             }
                         ],
                     }
+                    files = None
+                    if weather_image_enabled():
+                        image = build_weather_image(session)
+                        if image:
+                            # Referenced by the multipart post, so the image
+                            # renders inside the audit message itself.
+                            webhook_content["embeds"].append(
+                                {
+                                    "image": {
+                                        "url": f"attachment://{WEATHER_IMAGE_FILENAME}"
+                                    }
+                                }
+                            )
+                            files = {WEATHER_IMAGE_FILENAME: image}
                     notifier = Notifier(webhook_url)
-                    _ = notifier.send_notification(webhook_content)
+                    _ = notifier.send_notification(webhook_content, files=files)
 
 
 def main():

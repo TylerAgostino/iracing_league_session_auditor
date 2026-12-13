@@ -244,6 +244,15 @@ For detailed information about authentication setup and migration from the old s
 
 When validation fails, the tool can send notifications to a webhook URL. This is currently only implemented for [Discord webhooks](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
 
+### Weather Forecast Image
+
+By default, every audit result is followed by a **weather forecast timeline image** posted to the same channel: temperature, humidity, cloud coverage, and precipitation (rate and chance) rendered from the session's forecast URL (the `weather_url` inside the session's `weather` block).
+
+Set `POST_WEATHER_IMAGE=false` to disable the image globally.
+
+The image is best-effort: sessions without a forecast URL, forecast fetch failures, and render errors are logged and the audit posts normally without an image.
+
+
 ## Development
 
 ### Requirements

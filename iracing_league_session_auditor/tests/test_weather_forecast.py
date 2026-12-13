@@ -1,0 +1,253 @@
+# pyright: basic
+"""
+Tests for the weather_forecast module: scaled-unit decoding, defensive
+parsing, and fetch error handling.
+"""
+
+import json
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+from iracing_league_session_auditor.modules import weather_forecast
+
+FIXTURE_PATH = os.path.join(
+    os.path.dirname(__file__), "fixtures", "weather_forecast.json"
+)
+
+
+def load_fixture() -> list:
+    with open(FIXTURE_PATH, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+class TestParseForecast(unittest.TestCase):
+    def test_real_document_decodes_scaled_units(self):
+        result = weather_forecast.parse_forecast(load_fixture())
+        self.assertEqual(result["errors"], [])
+        points = result["points"]
+        self.assertEqual(len(points), 7)
+
+        first = points[0]
+        self.assertEqual(first["minutes_from_start"], -125)
+        self.assertEqual(first["timestamp"], "2024-04-13T13:00:00")
+        self.assertAlmostEqual(first["temp_c"], 18.67)  # 1867 / 100
+        self.assertAlmostEqual(first["humidity_pct"], 100.0)  # 10000 / 100
+        self.assertAlmostEqual(first["cloud_pct"], 97.7)  # 977 / 10
+        self.assertAlmostEqual(first["precip_mm_per_hr"], 4.7)  # 47 / 10
+        self.assertAlmostEqual(first["precip_chance_pct"], 99.99)
+        self.assertEqual(first["wind_dir_deg"], 244)
+        self.assertIs(first["allow_precip"], True)
+        self.assertIs(first["affects_session"], False)
+
+    def test_points_sorted_by_time_offset(self):
+        blocks = load_fixture()
+        shuffled = [blocks[3], blocks[0], blocks[6], blocks[1]]
+        result = weather_forecast.parse_forecast(shuffled)
+        offsets = [p["minutes_from_start"] for p in result["points"]]
+        self.assertEqual(offsets, sorted(offsets))
+
+    def test_wrapped_document_is_unwrapped(self):
+        result = weather_forecast.parse_forecast({"forecasts": load_fixture()})
+        self.assertEqual(len(result["points"]), 7)
+        self.assertEqual(result["errors"], [])
+
+    def test_missing_fields_decode_to_none(self):
+        result = weather_forecast.parse_forecast([{"index": 0, "time_offset": 10}])
+        point = result["points"][0]
+        self.assertIsNone(point["temp_c"])
+        self.assertIsNone(point["timestamp"])
+        self.assertIsNone(point["cloud_pct"])
+
+    def test_bad_types_are_skipped_not_raised(self):
+        result = weather_forecast.parse_forecast(
+            [{"air_temp": "hot", "cloud_cover": True, "precip_amount": None}]
+        )
+        point = result["points"][0]
+        self.assertIsNone(point["temp_c"])
+        self.assertIsNone(point["cloud_pct"])
+        self.assertIsNone(point["precip_mm_per_hr"])
+
+    def test_empty_and_malformed_documents(self):
+        for payload in ([], {}, "not a list", None, {"other": 1}):
+            result = weather_forecast.parse_forecast(payload)
+            self.assertEqual(result["points"], [])
+            self.assertTrue(result["errors"])
+
+    def test_unparseable_timestamp_reported(self):
+        result = weather_forecast.parse_forecast(
+            [{"index": 0, "time_offset": 0, "timestamp": "yesterday-ish"}]
+        )
+        self.assertIsNone(result["points"][0]["timestamp"])
+        self.assertTrue(any("timestamp" in e for e in result["errors"]))
+
+
+class TestFetchForecast(unittest.TestCase):
+    def test_success_path(self):
+        fake_response = MagicMock()
+        fake_response.text = json.dumps(load_fixture())
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ) as get:
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        get.assert_called_once()
+        self.assertEqual(len(result["points"]), 7)
+
+    def test_http_error_returns_errors(self):
+        import requests
+
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            side_effect=requests.RequestException("403 expired"),
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertEqual(result["points"], [])
+        self.assertTrue(any("403" in e for e in result["errors"]))
+
+    def test_invalid_json_returns_errors(self):
+        fake_response = MagicMock()
+        fake_response.text = "<html>AccessDenied</html>"
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertEqual(result["points"], [])
+        self.assertTrue(any("invalid JSON" in e for e in result["errors"]))
+
+    def test_missing_url(self):
+        result = weather_forecast.fetch_forecast("")
+        self.assertEqual(result["points"], [])
+
+
+class TestTemperatureUnits(unittest.TestCase):
+    def test_convert_to_fahrenheit(self):
+        self.assertAlmostEqual(
+            weather_forecast.convert_temp(18.67, use_fahrenheit=True), 65.606, places=3
+        )
+        self.assertEqual(weather_forecast.convert_temp(None, True), None)
+
+    def test_metric_passthrough(self):
+        self.assertEqual(weather_forecast.convert_temp(18.67, False), 18.67)
+
+    def test_session_uses_fahrenheit(self):
+        self.assertTrue(
+            weather_forecast.session_uses_fahrenheit({"weather": {"temp_units": 0}})
+        )
+        self.assertFalse(
+            weather_forecast.session_uses_fahrenheit({"weather": {"temp_units": 1}})
+        )
+        self.assertFalse(weather_forecast.session_uses_fahrenheit({}))
+        self.assertFalse(weather_forecast.session_uses_fahrenheit({"weather": "junk"}))
+
+
+class TestSessionSchedule(unittest.TestCase):
+    def test_segments_in_track_order_contiguous_from_zero(self):
+        session = {
+            "warmup_length": 5,
+            "practice_length": 20,
+            "lone_qualify": True,
+            "qualify_length": 15,
+            "race_length": 30,
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Warmup", "start_min": 0, "length_min": 5},
+                {"label": "Practice", "start_min": 5, "length_min": 20},
+                {"label": "Qualifying", "start_min": 25, "length_min": 15},
+                {"label": "Race", "start_min": 40, "length_min": 30},
+            ],
+        )
+
+    def test_qualifying_without_lone_qualify_is_not_a_segment(self):
+        # "No Quali Monday Night" regression: the template's qualify_length
+        # describes nothing that actually runs outside the practice window.
+        session = {
+            "practice_length": 20,
+            "lone_qualify": False,
+            "qualify_length": 20,
+            "race_length": 30,
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 20},
+                {"label": "Race", "start_min": 20, "length_min": 30},
+            ],
+        )
+
+    def test_heat_phases_come_from_heat_ses_info_not_template_fields(self):
+        # Real "No Quali Monday Night" shape: top-level qualify/race lengths
+        # are template noise; heat_ses_info drives the run order.
+        session = {
+            "practice_length": 20,
+            "qualify_length": 20,
+            "race_length": 20,
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 75,
+                "qual_length_minutes": 0,
+                "pre_main_practice_length_minutes": 0,
+                "heat_length_minutes": 15,
+                "consolation_run_always": True,
+                "consolation_num_to_consolation": 0,
+                "consolation_first_session_length_minutes": 15,
+                "main_length_minutes": 15,
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 75},
+                {"label": "Heats", "start_min": 75, "length_min": 15},
+                {"label": "Consolation", "start_min": 90, "length_min": 15},
+                {"label": "Feature", "start_min": 105, "length_min": 15},
+            ],
+        )
+
+    def test_heat_pre_qual_qualifying_and_pre_main_practice_order(self):
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 10,
+                "qual_length_minutes": 5,
+                "pre_main_practice_length_minutes": 10,
+                "heat_length_minutes": 15,
+                "main_length_minutes": 20,
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0, "length_min": 10},
+                {"label": "Qualifying", "start_min": 10, "length_min": 5},
+                {"label": "Practice", "start_min": 15, "length_min": 10},
+                {"label": "Heats", "start_min": 25, "length_min": 15},
+                {"label": "Feature", "start_min": 40, "length_min": 20},
+            ],
+        )
+
+    def test_zero_and_missing_lengths_are_skipped(self):
+        session = {"warmup_length": 0, "practice_length": None, "race_length": 25}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Race", "start_min": 0, "length_min": 25}],
+        )
+
+    def test_no_timing_fields_yields_no_segments(self):
+        self.assertEqual(weather_forecast.session_schedule({}), [])
+
+    def test_heat_racing_without_heat_info_falls_back_to_template(self):
+        # No phase detail to work with: the generic top-level fields are the
+        # only signal left.
+        session = {"is_heat_racing": True, "heat_ses_info": None, "race_length": 20}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Race", "start_min": 0, "length_min": 20}],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

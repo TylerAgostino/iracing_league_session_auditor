@@ -1,0 +1,161 @@
+# pyright: basic
+"""
+Tests for the weather_chart renderer: PNG output, timestamp and minute-offset
+axes, and handling of sparse data.
+"""
+
+import io
+import json
+import os
+import unittest
+
+import matplotlib
+
+matplotlib.use("Agg")
+from matplotlib import pyplot as plt  # noqa: E402
+
+from iracing_league_session_auditor.modules import weather_chart, weather_forecast
+
+FIXTURE_PATH = os.path.join(
+    os.path.dirname(__file__), "fixtures", "weather_forecast.json"
+)
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def fixture_points() -> list:
+    with open(FIXTURE_PATH, encoding="utf-8") as handle:
+        return weather_forecast.parse_forecast(json.load(handle))["points"]
+
+
+class TestRenderForecastChart(unittest.TestCase):
+    def test_renders_png_from_timestamped_points(self):
+        png = weather_chart.render_forecast_chart(
+            fixture_points(), title="Weather forecast - Lime Rock"
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+        self.assertGreater(len(png), 10_000)  # a real chart, not a blank stub
+
+    def test_renders_png_from_minute_offsets_without_timestamps(self):
+        points = [
+            {
+                "minutes_from_start": offset,
+                "timestamp": None,
+                "temp_c": 20.0,
+                "humidity_pct": 50.0,
+                "cloud_pct": 40.0,
+                "precip_mm_per_hr": 0.0,
+                "precip_chance_pct": 10.0,
+            }
+            for offset in (-60, 0, 60, 120)
+        ]
+        png = weather_chart.render_forecast_chart(points, title="Offsets")
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_sparse_points_render(self):
+        points = [
+            {"minutes_from_start": 0, "timestamp": None, "temp_c": 22.0}
+        ]
+        png = weather_chart.render_forecast_chart(points, title="Sparse")
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_consolidated_panel_layout(self):
+        # Two panels: temp (F left axis) + shared % axis for humidity/cloud +
+        # offset C axis, and a precip panel with its chance axis.
+        fig, axes = weather_chart._render_panels(
+            fixture_points(),
+            weather_chart._time_values(fixture_points()),
+            True,
+            "Layout",
+            use_fahrenheit=True,
+        )
+        try:
+            self.assertEqual(len(axes), 2)
+            self.assertEqual(axes[0].get_ylabel(), "Temperature (F)")
+            self.assertEqual(axes[1].get_ylabel(), "Precip rate (mm/hr)")
+            ylabels = [axis.get_ylabel() for axis in fig.axes]
+            self.assertIn("Humidity / cloud (%)", ylabels)
+            self.assertIn("Temperature (C)", ylabels)
+            self.assertIn("Precip chance (%)", ylabels)
+        finally:
+            plt.close(fig)
+
+    def test_consolidated_panel_layout_metric_primary(self):
+        # Celsius-primary sessions flip the temperature axes.
+        fig, _ = weather_chart._render_panels(
+            fixture_points(),
+            weather_chart._time_values(fixture_points()),
+            True,
+            "Layout",
+            use_fahrenheit=False,
+        )
+        try:
+            ylabels = [axis.get_ylabel() for axis in fig.axes]
+            self.assertIn("Temperature (C)", ylabels)
+            self.assertIn("Temperature (F)", ylabels)
+        finally:
+            plt.close(fig)
+
+    def test_empty_points_raise(self):
+        with self.assertRaises(ValueError):
+            weather_chart.render_forecast_chart([], title="Nothing")
+
+    def test_dark_theme_renders_dark_background(self):
+        png = weather_chart.render_forecast_chart(
+            fixture_points(), title="Dark forecast"
+        )
+        image = plt.imread(io.BytesIO(png))
+        # Sample the four figure corners, well clear of axes and text.
+        height, width = image.shape[:2]
+        corners = [
+            image[0, 0],
+            image[0, width - 1],
+            image[height - 1, 0],
+            image[height - 1, width - 1],
+        ]
+        for corner in corners:
+            self.assertLess(corner[0] + corner[1] + corner[2], 0.5)
+
+    def test_schedule_bands_render_on_timestamp_and_offset_axes(self):
+        schedule = weather_forecast.session_schedule(
+            {
+                "warmup_length": 5,
+                "practice_length": 20,
+                "qualify_length": 15,
+                "race_length": 30,
+            }
+        )
+        for points in (
+            fixture_points(),  # datetime axis with minutes_from_start offsets
+            [
+                {
+                    "minutes_from_start": offset,
+                    "timestamp": None,
+                    "temp_c": 20.0,
+                    "humidity_pct": 50.0,
+                    "cloud_pct": 40.0,
+                    "precip_mm_per_hr": 0.0,
+                    "precip_chance_pct": 10.0,
+                }
+                for offset in (-10.0, 0.0, 15.0, 45.0, 70.0)
+            ],  # minute-offset axis
+        ):
+            png = weather_chart.render_forecast_chart(
+                points, title="Scheduled", schedule=schedule
+            )
+            self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_schedule_on_points_without_anchor_is_tolerated(self):
+        # Points lacking both timestamp and minutes_from_start still render;
+        # bands either align to the fallback zero anchor or are skipped.
+        points = [{"temp_c": 20.0, "humidity_pct": 50.0}]
+        png = weather_chart.render_forecast_chart(
+            points,
+            title="Unanchored",
+            schedule=[{"label": "Race", "start_min": 0, "length_min": 30}],
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+
+if __name__ == "__main__":
+    unittest.main()
