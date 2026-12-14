@@ -71,7 +71,7 @@ _FIELDS = {
 }
 
 # Keys a wrapped forecast document might store the block list under.
-_LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data")
+_LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data", "keyframes")
 
 FORECAST_FIELDS = (
     "index",
@@ -142,6 +142,26 @@ def extract_blocks(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _is_event_timeline(payload: Any) -> bool:
+    """
+    True for a session-configured weather event timeline: a ``keyframes``
+    list where no frame carries any forecast value field (only
+    ``event_type``/``index``/``time_offset``), as published for
+    ``weather_id == "LOCAL"`` sessions. It states *when* weather events
+    happen, not temperature/humidity/cloud/precip values - nothing to plot.
+    """
+    if not isinstance(payload, dict):
+        return False
+    frames = payload.get("keyframes")
+    if not isinstance(frames, list) or not frames:
+        return False
+    raw_names = set(_FIELDS.values())
+    return all(
+        not (isinstance(frame, dict) and raw_names & frame.keys())
+        for frame in frames
+    )
+
+
 def parse_forecast(payload: Any) -> dict[str, Any]:
     """
     Normalize a decoded forecast document.
@@ -150,6 +170,14 @@ def parse_forecast(payload: Any) -> dict[str, Any]:
     ``minutes_from_start`` (blocks without an offset keep document order).
     """
     errors: list[str] = []
+    if _is_event_timeline(payload):
+        weather_id = payload.get("weather_id")
+        errors.append(
+            f"weather document is an event timeline (weather_id={weather_id!r}):"
+            " it schedules weather events over time but carries no"
+            " temperature/humidity/cloud/precip values to plot"
+        )
+        return {"points": [], "errors": errors}
     blocks = extract_blocks(payload)
     if not blocks:
         errors.append("forecast document contains no forecast blocks")

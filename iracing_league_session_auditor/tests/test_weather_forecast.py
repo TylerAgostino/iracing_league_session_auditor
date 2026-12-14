@@ -82,6 +82,48 @@ class TestParseForecast(unittest.TestCase):
         self.assertTrue(any("timestamp" in e for e in result["errors"]))
 
 
+    def test_event_timeline_documents_are_diagnosed_not_misparsed(self):
+        # Live capture from a weather_id=LOCAL session: a keyframes list of
+        # event_type/index/time_offset only - a weather event schedule, not
+        # a value forecast. It must be named precisely, not called "no
+        # forecast blocks", and must never decode to value-less points.
+        payload = {
+            "keyframes": [
+                {"event_type": 1, "index": 0, "time_offset": -120},
+                {"event_type": 6, "index": 1, "time_offset": 23},
+                {"event_type": 1, "index": 2, "time_offset": 38},
+                {"event_type": 7, "index": 3, "time_offset": 56},
+                {"event_type": 1, "index": 4, "time_offset": 71},
+                {"event_type": 7, "index": 5, "time_offset": 1465},
+                {"index": 6, "event_type": 7, "time_offset": 1495},
+            ],
+            "wind_direction_option": 0,
+            "wind_speed_option": 0,
+            "temperature_option": 0,
+            "weather_id": "LOCAL",
+            "version": 3,
+        }
+        result = weather_forecast.parse_forecast(payload)
+        self.assertEqual(result["points"], [])
+        self.assertTrue(
+            any("event timeline" in e and "LOCAL" in e for e in result["errors"]),
+            msg=str(result["errors"]),
+        )
+
+    def test_keyframes_with_values_still_parse(self):
+        # A frame carrying a real forecast field is a value forecast, even
+        # wrapped under "keyframes": detection must not shadow it.
+        payload = {
+            "keyframes": [{"index": 0, "time_offset": 0, "air_temp": 2000}]
+        }
+        result = weather_forecast.parse_forecast(payload)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(len(result["points"]), 1)
+        point = result["points"][0]
+        self.assertEqual(point["minutes_from_start"], 0.0)
+        self.assertIsNotNone(point["temp_c"])
+
+
 class TestFetchForecast(unittest.TestCase):
     def test_success_path(self):
         fake_response = MagicMock()
