@@ -178,8 +178,17 @@ def fetch_forecast(weather_url: str) -> dict[str, Any]:
         return {"points": [], "errors": [f"fetch failed: {exc}"]}
     except (ValueError, TypeError) as exc:
         log.warning(f"Weather forecast body was not valid JSON: {exc}")
-        return {"points": [], "errors": [f"invalid JSON: {exc}"]}
-    return parse_forecast(payload)
+        return {
+            "points": [],
+            "errors": [f"invalid JSON: {exc}"],
+            "raw_head": response.text[:4096],
+        }
+    parsed = parse_forecast(payload)
+    if not parsed["points"]:
+        # Unrecognized document shape: keep the head so it can be learned
+        # from a debug dump instead of guessing from the error string.
+        parsed["raw_head"] = response.text[:4096]
+    return parsed
 
 
 def convert_temp(temp_c: float | None, use_fahrenheit: bool) -> float | None:

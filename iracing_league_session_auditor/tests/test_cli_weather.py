@@ -138,6 +138,35 @@ class TestForecastDebugDump(unittest.TestCase):
             self.assertEqual(result, b"png")
             self.assertEqual(os.listdir(tmp), [])
 
+    def test_dump_written_even_when_forecast_unusable(self) -> None:
+        # Unknown document shapes must be captured for offline learning:
+        # the dump lands before the points check.
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(
+                "os.environ", {WEATHER_DEBUG_DIR_ENV: tmp}, clear=True
+            ), patch(
+                "iracing_league_session_auditor.cli.weather_forecast.fetch_forecast",
+                return_value={
+                    "points": [],
+                    "errors": ["forecast document contains no forecast blocks"],
+                    "raw_head": '{"timeline": [{"t_min": 0}]}',
+                },
+            ), patch(
+                "iracing_league_session_auditor.cli.weather_chart.render_forecast_chart",
+            ) as render:
+                result = build_weather_image(DEBUG_SESSION)
+            self.assertIsNone(result)
+            render.assert_not_called()
+            files = os.listdir(tmp)
+            self.assertEqual(len(files), 1)
+            with open(os.path.join(tmp, files[0]), encoding="utf-8") as fh:
+                record = json.load(fh)
+            self.assertEqual(
+                record["forecast_errors"],
+                ["forecast document contains no forecast blocks"],
+            )
+            self.assertIn("timeline", record["raw_head"])
+
     def test_dump_failure_never_breaks_the_audit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch(

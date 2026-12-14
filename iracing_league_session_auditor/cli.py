@@ -56,6 +56,7 @@ def _dump_forecast_debug(
         "weather_url_path": url.split("?", 1)[0] if isinstance(url, str) else None,
         "schedule": schedule,
         "forecast_errors": forecast.get("errors"),
+        "raw_head": forecast.get("raw_head"),
         "frames": [
             {
                 "min": point.get("minutes_from_start"),
@@ -100,6 +101,11 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
         logger.warning("Session has no weather_url; weather image skipped")
         return None
     forecast = weather_forecast.fetch_forecast(weather_url)
+    schedule = weather_forecast.session_schedule(session)
+    try:
+        _dump_forecast_debug(session, forecast, schedule)
+    except OSError as exc:
+        logger.warning(f"Failed to write weather debug dump: {exc}")
     points = forecast.get("points") or []
     if not points:
         logger.warning(
@@ -109,11 +115,6 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
     session_desc = (
         session.get("session_desc") or session.get("session_name") or "unknown session"
     )
-    schedule = weather_forecast.session_schedule(session)
-    try:
-        _dump_forecast_debug(session, forecast, schedule)
-    except OSError as exc:
-        logger.warning(f"Failed to write weather debug dump: {exc}")
     try:
         return weather_chart.render_forecast_chart(
             points,

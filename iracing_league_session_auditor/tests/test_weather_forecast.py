@@ -120,6 +120,29 @@ class TestFetchForecast(unittest.TestCase):
         result = weather_forecast.fetch_forecast("")
         self.assertEqual(result["points"], [])
 
+    def test_unrecognized_shape_carries_raw_head(self):
+        # A document that parses to zero points must still reveal its shape
+        # for offline learning via the debug dump.
+        fake_response = MagicMock()
+        fake_response.text = json.dumps({"timeline": [{"t_min": 0}]})
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertEqual(result["points"], [])
+        self.assertIn("timeline", result["raw_head"])
+
+    def test_valid_parse_carries_no_raw_head(self):
+        fake_response = MagicMock()
+        fake_response.text = json.dumps(load_fixture())
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertNotIn("raw_head", result)
+
 
 class TestTemperatureUnits(unittest.TestCase):
     def test_convert_to_fahrenheit(self):
