@@ -157,5 +157,63 @@ class TestRenderForecastChart(unittest.TestCase):
         self.assertTrue(png.startswith(PNG_MAGIC))
 
 
+
+class TestRenderWeatherTimelineChart(unittest.TestCase):
+    EVENTS = [
+        {"event_type": 1, "start_min": -120.0, "label": "Partly Cloudy"},
+        {"event_type": 6, "start_min": 23.0, "label": "Light Rain"},
+        {"event_type": 1, "start_min": 38.0, "label": "Partly Cloudy"},
+        {"event_type": 7, "start_min": 56.0, "label": "Moderate Rain"},
+    ]
+
+    def test_renders_png_from_events(self):
+        png = weather_chart.render_weather_timeline_chart(
+            self.EVENTS,
+            "Weather timeline - Test",
+            header="Temp 78\u00b0F / 25.6\u00b0C",
+            schedule=[{"label": "Race", "start_min": 0, "length_min": 120}],
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_empty_events_raises(self):
+        with self.assertRaises(ValueError):
+            weather_chart.render_weather_timeline_chart([], "title")
+
+    def test_unknown_condition_still_renders(self):
+        events = [{"event_type": 42, "start_min": 0.0, "label": "Event 42"}]
+        png = weather_chart.render_weather_timeline_chart(events, "title")
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_crowded_schedule_labels_stagger_then_rotate(self):
+        # Four labels each claiming ~13% of a 1000-minute axis, 6 minutes
+        # apart: three rows absorb the first three, the fourth must rotate
+        # instead of overprinting its neighbours.
+        fig, axis = plt.subplots()
+        axis.set_xlim(0, 1000)
+        schedule = [
+            {"label": "Consolation", "start_min": pos, "length_min": 6}
+            for pos in (0, 6, 12, 18)
+        ]
+        weather_chart._label_schedule(axis, schedule, span=1000)
+        rotations = sorted(t.get_rotation() for t in axis.texts)
+        plt.close(fig)
+        self.assertEqual(rotations, [0.0, 0.0, 0.0, 90.0])
+
+    def test_consecutive_same_condition_events_merge_to_one_band(self):
+        events = [
+            {"event_type": 7, "start_min": 0.0, "label": "Moderate Rain"},
+            {"event_type": 7, "start_min": 30.0, "label": "Moderate Rain"},
+            {"event_type": 1, "start_min": 60.0, "label": "Partly Cloudy"},
+        ]
+        bands = weather_chart._condition_bands(events, 100.0)
+        self.assertEqual(
+            bands,
+            [
+                (0.0, 60.0, "Moderate Rain"),
+                (60.0, 40.0, "Partly Cloudy"),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

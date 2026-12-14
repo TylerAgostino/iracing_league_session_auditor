@@ -50,29 +50,65 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
         return None
     forecast = weather_forecast.fetch_forecast(weather_url)
     points = forecast.get("points") or []
-    if not points:
+    events = forecast.get("events") or []
+    if not points and not events:
         logger.warning(
             f"Weather forecast unusable: {forecast.get('errors') or 'no data points'}"
         )
         raw_head = forecast.get("raw_head")
         if raw_head:
-            # Documents of unknown shape (e.g. per-session weather
-            # timelines) are identified from the body head in the log.
+            # Documents of unknown shape are identified from the body head
+            # in the log.
             logger.warning(f"Forecast body head: {raw_head}")
         return None
     session_desc = (
         session.get("session_desc") or session.get("session_name") or "unknown session"
     )
+    schedule = weather_forecast.session_schedule(session)
     try:
+        if not points:
+            # Session-configured event timeline: conditions over time, no
+            # value forecast; temperature/humidity are constants shown as a
+            # header line.
+            return weather_chart.render_weather_timeline_chart(
+                events,
+                title=f"Weather timeline - {session_desc}",
+                header=_timeline_header(session),
+                schedule=schedule,
+            )
         return weather_chart.render_forecast_chart(
             points,
             title=f"Weather forecast - {session_desc}",
             use_fahrenheit=weather_forecast.session_uses_fahrenheit(session),
-            schedule=weather_forecast.session_schedule(session),
+            schedule=schedule,
         )
     except Exception as exc:
         logger.warning(f"Failed to render weather chart: {exc}")
         return None
+
+
+def _timeline_header(session: SessionDefinition) -> str:
+    """
+    Constant-conditions line for the timeline chart header.
+
+    Event-timeline (``weather_id == "LOCAL"``) sessions configure static
+    temperature and humidity on the session weather block; both temperature
+    units are shown. Missing fields are simply left out.
+    """
+    weather = session.get("weather")
+    weather = weather if isinstance(weather, dict) else {}
+    parts: list[str] = []
+    temp_value = weather.get("temp_value")
+    if isinstance(temp_value, (int, float)) and not isinstance(temp_value, bool):
+        if weather_forecast.session_uses_fahrenheit(session):
+            temp_f, temp_c = temp_value, (temp_value - 32) * 5.0 / 9.0
+        else:
+            temp_c, temp_f = temp_value, temp_value * 9.0 / 5.0 + 32.0
+        parts.append(f"Temp {temp_f:.0f}°F / {temp_c:.1f}°C")
+    humidity = weather.get("rel_humidity")
+    if isinstance(humidity, (int, float)) and not isinstance(humidity, bool):
+        parts.append(f"Humidity {humidity:.0f}%")
+    return "    •    ".join(parts)
 
 
 def run_validation(

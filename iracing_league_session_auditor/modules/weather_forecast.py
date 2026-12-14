@@ -73,6 +73,59 @@ _FIELDS = {
 # Keys a wrapped forecast document might store the block list under.
 _LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data", "keyframes")
 
+# event_type -> weather condition for session-configured event timelines.
+# Codes 1 (partly cloudy), 6 (light rain) and 7 (moderate rain) were
+# verified against a live session observed in-game on 2026-12-14; the rest
+# are league-inferred: cloudiness scales 0-3, fog 4-5, rain 6-9. Unknown
+# codes render as "Event <code>" rather than an invented condition.
+EVENT_TYPE_LABELS = {
+    0: "Clear",
+    1: "Partly Cloudy",
+    2: "Mostly Cloudy",
+    3: "Overcast",
+    4: "Light Fog",
+    5: "Heavy Fog",
+    6: "Light Rain",
+    7: "Moderate Rain",
+    8: "Heavy Rain",
+    9: "Spotty Rain",
+}
+
+
+def event_type_label(event_type: int) -> str:
+    """Readable condition name for an event code; raw code when unknown."""
+    return EVENT_TYPE_LABELS.get(event_type, f"Event {event_type}")
+
+
+def parse_event_timeline(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Normalize an event timeline document's keyframes.
+
+    Returns ``[{"event_type", "start_min", "label"}]`` sorted by
+    ``start_min`` (minutes from session start); frames without an integer
+    event type or a numeric offset are skipped.
+    """
+    events: list[dict[str, Any]] = []
+    for frame in payload.get("keyframes", []):
+        if not isinstance(frame, dict):
+            continue
+        event_type = frame.get("event_type")
+        offset = frame.get("time_offset")
+        if isinstance(event_type, bool) or not isinstance(event_type, int):
+            continue
+        if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+            continue
+        events.append(
+            {
+                "event_type": event_type,
+                "start_min": float(offset),
+                "label": event_type_label(event_type),
+            }
+        )
+    events.sort(key=lambda event: event["start_min"])
+    return events
+
+
 FORECAST_FIELDS = (
     "index",
     "minutes_from_start",
@@ -171,13 +224,10 @@ def parse_forecast(payload: Any) -> dict[str, Any]:
     """
     errors: list[str] = []
     if _is_event_timeline(payload):
-        weather_id = payload.get("weather_id")
-        errors.append(
-            f"weather document is an event timeline (weather_id={weather_id!r}):"
-            " it schedules weather events over time but carries no"
-            " temperature/humidity/cloud/precip values to plot"
-        )
-        return {"points": [], "errors": errors}
+        # Event timeline: a weather schedule, not a value forecast. It is
+        # charted as a condition strip (see weather_chart), so report it as
+        # events instead of points.
+        return {"points": [], "events": parse_event_timeline(payload), "errors": []}
     blocks = extract_blocks(payload)
     if not blocks:
         errors.append("forecast document contains no forecast blocks")
@@ -212,7 +262,7 @@ def fetch_forecast(weather_url: str) -> dict[str, Any]:
             "raw_head": response.text[:4096],
         }
     parsed = parse_forecast(payload)
-    if not parsed["points"]:
+    if not parsed["points"] and not parsed.get("events"):
         # Unrecognized document shape: keep the head so it can be learned
         # from a debug dump instead of guessing from the error string.
         parsed["raw_head"] = response.text[:4096]

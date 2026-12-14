@@ -105,10 +105,42 @@ class TestParseForecast(unittest.TestCase):
         }
         result = weather_forecast.parse_forecast(payload)
         self.assertEqual(result["points"], [])
-        self.assertTrue(
-            any("event timeline" in e and "LOCAL" in e for e in result["errors"]),
-            msg=str(result["errors"]),
+        self.assertEqual(result["errors"], [])
+        events = result["events"]
+        self.assertEqual([e["start_min"] for e in events], [-120.0, 23.0, 38.0, 56.0, 71.0, 1465.0, 1495.0])
+        # The conditions observed in-game for this session.
+        self.assertEqual(
+            [e["label"] for e in events],
+            [
+                "Partly Cloudy",
+                "Light Rain",
+                "Partly Cloudy",
+                "Moderate Rain",
+                "Partly Cloudy",
+                "Moderate Rain",
+                "Moderate Rain",
+            ],
         )
+
+    def test_event_timeline_skips_malformed_frames(self):
+        payload = {
+            "weather_id": "LOCAL",
+            "keyframes": [
+                {"event_type": 1, "time_offset": 0},
+                {"event_type": "7", "time_offset": 10},  # non-int code
+                {"event_type": 6},                        # no offset
+                {"event_type": 6, "time_offset": None},   # null offset
+                [],
+            ],
+        }
+        events = weather_forecast.parse_event_timeline(payload)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_type"], 1)
+
+    def test_unknown_event_codes_render_as_raw_code(self):
+        self.assertEqual(weather_forecast.event_type_label(7), "Moderate Rain")
+        self.assertEqual(weather_forecast.event_type_label(42), "Event 42")
+        self.assertNotIn(42, weather_forecast.EVENT_TYPE_LABELS)
 
     def test_keyframes_with_values_still_parse(self):
         # A frame carrying a real forecast field is a value forecast, even

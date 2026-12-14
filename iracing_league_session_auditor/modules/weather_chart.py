@@ -1,12 +1,16 @@
 """
-Render a weather forecast timeline as a PNG image.
+Render weather timelines as PNG images.
 
-Produces a two-panel chart sharing a single time axis, built from the
-normalized points of ``weather_forecast.parse_forecast``. The top panel
-combines temperature (both Celsius and Fahrenheit on separate axes) with
-humidity and cloud cover on a shared percent axis; the bottom panel shows
-precipitation rate and chance. The output is PNG bytes ready to attach to a
-Discord message.
+Two chart shapes share this module's dark theme and schedule bands:
+
+- ``render_forecast_chart``: two panels sharing a time axis built from the
+  normalized points of ``weather_forecast.parse_forecast`` - temperature
+  (both Celsius and Fahrenheit on separate axes) with humidity and cloud
+  cover on a shared percent axis, then precipitation rate and chance.
+- ``render_weather_timeline_chart``: the condition-strip chart for
+  session-configured event timelines (no value forecast exists).
+
+The output is PNG bytes ready to attach to a Discord message.
 """
 
 import io
@@ -19,6 +23,7 @@ matplotlib.use("Agg")  # headless rendering; must precede pyplot import
 
 from matplotlib import dates as mdates  # noqa: E402
 from matplotlib import pyplot as plt  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 from . import weather_forecast  # noqa: E402
 
@@ -62,9 +67,147 @@ SEGMENT_COLORS = {
 }
 DEFAULT_SEGMENT_COLOR = "#8892b0"
 
+
+# Condition band colors for event-timeline charts, keyed by the labels from
+# weather_forecast.EVENT_TYPE_LABELS; unknown conditions fall back to gray.
+CONDITION_COLORS = {
+    "Clear": "#e8c46b",
+    "Partly Cloudy": "#a8b3c4",
+    "Mostly Cloudy": "#78829a",
+    "Overcast": "#565f73",
+    "Light Fog": "#c8d0e0",
+    "Heavy Fog": "#e8ecf4",
+    "Light Rain": "#8fd0f0",
+    "Moderate Rain": "#4f97d6",
+    "Heavy Rain": "#2f5fa8",
+    "Spotty Rain": "#7bc86c",
+}
+DEFAULT_CONDITION_COLOR = "#8892b0"
+
+# The condition strip needs far less vertical room than the two value panels.
+TIMELINE_FIGSIZE = (10, 3.4)
+
 # Both temperature scales sit left of the plot (the secondary one outside the
 # primary), so only the vertical band for the title is reserved.
 _LAYOUT_RECT = (0, 0, 1, 0.985)
+
+
+def render_weather_timeline_chart(
+    events: list[dict],
+    title: str,
+    header: str | None = None,
+    schedule: list[dict] | None = None,
+) -> bytes:
+    """
+    Render a session weather event timeline as a PNG.
+
+    ``events`` are the normalized entries from
+    ``weather_forecast.parse_event_timeline``: each event's condition holds
+    from its ``start_min`` (minutes from session start) until the next
+    event. The body is one horizontal strip of colored condition bands with
+    labeled subsession bands behind it; ``header`` (the session's constant
+    temperature/humidity) is printed above the strip.
+    """
+    if not events:
+        raise ValueError("cannot render a weather timeline with no events")
+
+    schedule = schedule or []
+    x_min = min(event["start_min"] for event in events)
+    x_max = max(
+        [events[-1]["start_min"]]
+        + [seg["start_min"] + seg["length_min"] for seg in schedule]
+        + [events[-1]["start_min"] + 30]
+    )
+    span = (x_max - x_min) or 1.0
+
+    with plt.rc_context(DARK_STYLE):
+        fig, axis = plt.subplots(figsize=TIMELINE_FIGSIZE)
+        fig.suptitle(title, fontsize=14)
+        if header:
+            fig.text(0.5, 0.845, header, ha="center", fontsize=11, color="#c9cedb")
+        fig.subplots_adjust(top=0.74, bottom=0.16, left=0.03, right=0.985)
+
+        for segment in schedule:
+            color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
+            axis.axvspan(
+                segment["start_min"],
+                segment["start_min"] + segment["length_min"],
+                color=color,
+                alpha=0.10,
+                zorder=0,
+            )
+        _label_schedule(axis, schedule, span)
+
+        for start, width, label in _condition_bands(events, x_max):
+            axis.broken_barh(
+                [(start, width)],
+                (0, 1),
+                facecolors=CONDITION_COLORS.get(label, DEFAULT_CONDITION_COLOR),
+                edgecolor="#14161d",
+                alpha=0.92,
+            )
+            # Only label a band when the words actually fit inside it;
+            # ~0.7% of the span per character at fontsize 9.
+            if width >= (len(label) + 1) * 0.007 * span:
+                axis.text(
+                    start + width / 2,
+                    0.5,
+                    label,
+                    ha="center",
+                    va="center",
+                    fontsize=9,
+                    color="#14161d",
+                )
+
+        if x_min < 0 <= x_max:
+            axis.axvline(0, color=SESSION_START_COLOR, linestyle="--", linewidth=1)
+
+        seen_labels = []
+        for _, _, label in _condition_bands(events, x_max):
+            if label not in seen_labels:
+                seen_labels.append(label)
+        axis.legend(
+            handles=[
+                Patch(
+                    facecolor=CONDITION_COLORS.get(label, DEFAULT_CONDITION_COLOR),
+                    label=label,
+                )
+                for label in seen_labels
+            ],
+            loc="upper right",
+            ncol=min(len(seen_labels), 4),
+            framealpha=0.6,
+            fontsize=8,
+            borderpad=0.3,
+        )
+
+        axis.set_xlim(x_min, x_max)
+        axis.set_ylim(-0.35, 2.05)
+        axis.set_yticks([])
+        axis.set_xlabel("minutes from session start")
+
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=DPI)
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+def _condition_bands(
+    events: list[dict], x_max: float
+) -> list[tuple[float, float, str]]:
+    """``(start, width, label)`` runs; consecutive same-condition events merge."""
+    bands: list[tuple[float, float, str]] = []
+    for index, event in enumerate(events):
+        start = event["start_min"]
+        end = events[index + 1]["start_min"] if index + 1 < len(events) else x_max
+        if end <= start:
+            continue
+        if bands and bands[-1][2] == event["label"]:
+            previous_start, _, previous_label = bands[-1]
+            bands[-1] = (previous_start, end - previous_start, previous_label)
+        else:
+            bands.append((start, end - start, event["label"]))
+    return bands
 
 
 def _time_values(points: list[dict]) -> list:
@@ -254,6 +397,71 @@ def _add_other_temp_unit(
     other_axis.spines["left"].set_color(TEMP_COLOR)
     other_axis.set_ylabel(other_label, color=TEMP_COLOR, labelpad=8)
     other_axis.tick_params(axis="y", colors=TEMP_COLOR)
+
+
+_LABEL_ROW_Y = (1.95, 1.57, 1.19)
+
+
+def _label_schedule(axis, schedule: list[dict], span: float) -> None:
+    """
+    Segment names above the condition strip, centered on each segment.
+
+    A segment's text is placed on the topmost label row whose already-placed
+    names it would not overlap (names in a compressed axis, like heats in a
+    long endurance timeline, otherwise print on top of each other); segments
+    still colliding after every row get a vertical label instead. A thin
+    stem connects each name down to its band.
+    """
+    # Approximate rendered label width: ~0.47% of the span per character.
+    rows: list[list[tuple[float, float]]] = [[] for _ in _LABEL_ROW_Y]
+    for segment in schedule:
+        center = segment["start_min"] + segment["length_min"] / 2
+        half = (len(segment["label"]) + 2) * 0.0047 * span / 2
+        color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
+        row = next(
+            (
+                index
+                for index, placed in enumerate(rows)
+                if all(
+                    center + half < left or center - half > right
+                    for left, right in placed
+                )
+            ),
+            None,
+        )
+        if row is None:
+            axis.text(
+                center,
+                1.05,
+                segment["label"],
+                ha="center",
+                va="bottom",
+                fontsize=8,
+                color=color,
+                rotation=90,
+                zorder=1.5,
+            )
+            continue
+        rows[row].append((center - half, center + half))
+        y = _LABEL_ROW_Y[row]
+        axis.plot(
+            [center, center],
+            [1.05, y - 0.02],
+            color=color,
+            linewidth=0.8,
+            alpha=0.7,
+            zorder=1.5,
+        )
+        axis.text(
+            center,
+            y,
+            segment["label"],
+            ha="center",
+            va="top",
+            fontsize=8,
+            color=color,
+            zorder=1.5,
+        )
 
 
 def _draw_schedule(
