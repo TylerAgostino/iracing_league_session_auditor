@@ -15,6 +15,7 @@ The output is PNG bytes ready to attach to a Discord message.
 
 import io
 import logging
+import math
 from datetime import datetime, timedelta
 
 import matplotlib
@@ -24,6 +25,7 @@ matplotlib.use("Agg")  # headless rendering; must precede pyplot import
 from matplotlib import dates as mdates  # noqa: E402
 from matplotlib import pyplot as plt  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
+from matplotlib.dates import num2date  # noqa: E402
 from matplotlib.ticker import FuncFormatter  # noqa: E402
 
 from . import weather_forecast  # noqa: E402
@@ -112,8 +114,11 @@ def render_weather_timeline_chart(
     temperature/humidity) is printed above the strip. With
     ``start_clock_hour`` set, the axis is labeled in 24-hour time of day
     (the simulation clock, advancing ``clock_multiplier`` minutes per
-    timeline minute) and the legend moves below the plot; without it, the
-    axis stays in minutes from session start.
+    timeline minute): major ticks only ever land on whole or half clock
+    hours, minor ticks on quarter hours, and subsession starts that fall
+    between ticks carry their exact clock time in the label. The legend
+    moves below the plot; without the clock, the axis stays in minutes
+    from session start.
     """
     if not events:
         raise ValueError("cannot render a weather timeline with no events")
@@ -132,8 +137,25 @@ def render_weather_timeline_chart(
         fig.suptitle(title, fontsize=14)
         if header:
             fig.text(0.5, 0.845, header, ha="center", fontsize=11, color="#c9cedb")
-        bottom = 0.16 if start_clock_hour is None else 0.30
+        majors: list[float] = []
+        tick_rotation = 0
+        if start_clock_hour is None:
+            bottom = 0.16
+        else:
+            # Major ticks land on whole or half hours of the simulation
+            # clock (step_minutes / multiplier apart on the timeline);
+            # whole hours take over once half-hour labels would crowd.
+            span_clock_min = (x_max - x_min) * clock_multiplier
+            major_step = 30 if span_clock_min <= 600.0 else 60
+            majors = _clock_ticks(
+                start_clock_hour, clock_multiplier, x_min, x_max, major_step
+            )
+            tick_rotation = 90 if len(majors) > 20 else 0
+            bottom = 0.38 if tick_rotation else 0.30
         fig.subplots_adjust(top=0.74, bottom=bottom, left=0.03, right=0.985)
+
+        if start_clock_hour is not None:
+            schedule = _annotated_schedule(schedule, start_clock_hour, clock_multiplier)
 
         for segment in schedule:
             color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
@@ -180,7 +202,19 @@ def render_weather_timeline_chart(
             # Time-of-day ticks are self-describing, so the legend can live
             # below the plot instead of risking overlap with the subsession
             # labels that occupy the top of the axes.
-            legend_kwargs = {"loc": "upper center", "bbox_to_anchor": (0.5, -0.10)}
+            if tick_rotation:
+                # Vertical tick labels form a tall band; pin the legend to
+                # the figure bottom so it sits under them, not inside them.
+                legend_kwargs = {
+                    "loc": "upper center",
+                    "bbox_to_anchor": (0.5, 0.22),
+                    "bbox_transform": fig.transFigure,
+                }
+            else:
+                legend_kwargs = {
+                    "loc": "upper center",
+                    "bbox_to_anchor": (0.5, -0.10),
+                }
         axis.legend(
             handles=[
                 Patch(
@@ -202,6 +236,13 @@ def render_weather_timeline_chart(
         if start_clock_hour is None:
             axis.set_xlabel("minutes from session start")
         else:
+            axis.set_xticks(majors)
+            axis.set_xticks(
+                _clock_ticks(start_clock_hour, clock_multiplier, x_min, x_max, 15),
+                minor=True,
+            )
+            axis.tick_params(axis="x", which="minor", length=3)
+            plt.setp(axis.get_xticklabels(), rotation=tick_rotation, ha="center")
             axis.xaxis.set_major_formatter(
                 FuncFormatter(
                     lambda value, _tick: _clock_time(
@@ -224,6 +265,78 @@ def _clock_time(start_hour: float, minutes: float, multiplier: float = 1.0) -> s
     """
     total = int(round(start_hour * 60.0 + minutes * multiplier)) % (24 * 60)
     return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _clock_ticks(
+    start_hour: float,
+    multiplier: float,
+    x_min: float,
+    x_max: float,
+    step_clock_min: int,
+) -> list[float]:
+    """
+    Timeline-minute positions where the simulation clock reads a round
+    time: every ``step_clock_min`` minutes of clock (whole, half, or
+    quarter hour), which are ``step_clock_min / multiplier`` apart on the
+    timeline.
+    """
+    start_min = start_hour * 60.0
+    clock_lo = start_min + x_min * multiplier
+    clock_hi = start_min + x_max * multiplier
+    first = math.ceil(clock_lo / step_clock_min) * step_clock_min
+    return [
+        (clock - start_min) / multiplier
+        for clock in range(first, math.floor(clock_hi) + 1, step_clock_min)
+    ]
+
+
+def _annotated_schedule(
+    schedule: list[dict], start_hour: float, multiplier: float
+) -> list[dict]:
+    """
+    Caption each subsession whose start lands between quarter-hour clock
+    ticks with its exact time (``Label HH:MM``); starts that sit on a tick
+    read straight off the axis and keep the bare label.
+    """
+    annotated = []
+    for segment in schedule:
+        clock_min = start_hour * 60.0 + segment["start_min"] * multiplier
+        if round(clock_min) % 15 != 0:
+            exact = _clock_time(start_hour, segment["start_min"], multiplier)
+            segment = {**segment, "text": f"{segment['label']} {exact}"}
+        annotated.append(segment)
+    return annotated
+
+
+
+
+def _apply_round_clock_axis(fig, axis, times: list) -> None:
+    """
+    Label the shared time axis on round clock times: major ticks on whole
+    hours (halves when the span is short), minor ticks on quarter hours,
+    as ``HH:MM``. Rotates the labels when they would crowd.
+    """
+    span_min = (times[-1] - times[0]).total_seconds() / 60.0
+    major_step = 30 if span_min <= 600.0 else 60
+    stamp = times[0].replace(minute=0, second=0, microsecond=0)
+    minors: list = []
+    majors: list = []
+    while stamp <= times[-1] + timedelta(minutes=1):
+        if stamp >= times[0]:
+            minors.append(stamp)
+            if stamp.minute % major_step == 0:
+                majors.append(stamp)
+        stamp += timedelta(minutes=15)
+    axis.set_xticks(majors)
+    axis.set_xticks(minors, minor=True)
+    axis.tick_params(axis="x", which="minor", length=3)
+    axis.xaxis.set_major_formatter(
+        FuncFormatter(lambda value, _tick: num2date(value).strftime("%H:%M"))
+    )
+    rotated = len(majors) > 20
+    plt.setp(axis.get_xticklabels(), rotation=90 if rotated else 0, ha="center")
+    if rotated:
+        fig.subplots_adjust(bottom=0.26)
 
 
 def _condition_bands(
@@ -293,6 +406,8 @@ def render_forecast_chart(
     with plt.rc_context(DARK_STYLE):
         fig, axes = _render_panels(points, times, is_datetimes, title, use_fahrenheit)
         _draw_schedule(axes, times, points, schedule)
+        if is_datetimes:
+            _apply_round_clock_axis(fig, axes[1], times)
         buffer = io.BytesIO()
         fig.savefig(buffer, format="png", dpi=DPI)
     plt.close(fig)
@@ -450,7 +565,9 @@ def _label_schedule(axis, schedule: list[dict], span: float) -> None:
     rows: list[list[tuple[float, float]]] = [[] for _ in _LABEL_ROW_Y]
     for segment in schedule:
         center = segment["start_min"] + segment["length_min"] / 2
-        half = (len(segment["label"]) + 2) * 0.0047 * span / 2
+        # Annotated starts ("Race 11:37") print wider than the bare label.
+        text = segment.get("text", segment["label"])
+        half = (len(text) + 2) * 0.0047 * span / 2
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
         row = next(
             (
@@ -467,7 +584,7 @@ def _label_schedule(axis, schedule: list[dict], span: float) -> None:
             axis.text(
                 center,
                 1.05,
-                segment["label"],
+                text,
                 ha="center",
                 va="bottom",
                 fontsize=8,
@@ -489,7 +606,7 @@ def _label_schedule(axis, schedule: list[dict], span: float) -> None:
         axis.text(
             center,
             y,
-            segment["label"],
+            text,
             ha="center",
             va="top",
             fontsize=8,
@@ -522,16 +639,38 @@ def _draw_schedule(
             axis.axvspan(x0, x1, color=color, alpha=0.13, zorder=0)
     top = axes[0]
     top_limit = top.get_ylim()[1]
-    for index, segment in enumerate(schedule):
+    labels = _schedule_labels(anchor, schedule)
+    for index, (segment, label) in enumerate(zip(schedule, labels)):
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
         top.annotate(
-            segment["label"],
+            label,
             xy=(to_x(segment["start_min"]), top_limit),
             xytext=(4, 4 + 14 * (index % 2)),
             textcoords="offset points",
             fontsize=8,
             color=color,
         )
+
+
+def _schedule_labels(anchor, schedule: list[dict]) -> list[str]:
+    """
+    Display text for each schedule band.
+
+    With a real wall-clock (``datetime``) anchor, a subsession whose start
+    falls between the quarter-hour axis ticks is captioned with its exact
+    time (``Label HH:MM``); starts that land on a tick read straight off
+    the axis and keep the bare label. A minute-offset anchor carries no
+    time of day, so every label stays bare.
+    """
+    labels: list[str] = []
+    for segment in schedule:
+        label = segment["label"]
+        if isinstance(anchor, datetime):
+            start = anchor + timedelta(minutes=segment["start_min"])
+            if start.second != 0 or start.minute % 15 != 0:
+                label = f"{label} {start:%H:%M}"
+        labels.append(label)
+    return labels
 
 
 def _series(times: list, values: list):

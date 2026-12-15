@@ -95,7 +95,8 @@ def _timeline_header(session: SessionDefinition) -> str:
 
     Event-timeline (``weather_id == "LOCAL"``) sessions configure static
     temperature and humidity on the session weather block; both temperature
-    units are shown. Missing fields are simply left out.
+    units are shown, and a session running with time acceleration states
+    its multiplier. Missing fields are simply left out.
     """
     weather = session.get("weather")
     weather = weather if isinstance(weather, dict) else {}
@@ -110,6 +111,9 @@ def _timeline_header(session: SessionDefinition) -> str:
     humidity = weather.get("rel_humidity")
     if isinstance(humidity, (int, float)) and not isinstance(humidity, bool):
         parts.append(f"Humidity {humidity:.0f}%")
+    multiplier = weather_forecast.session_clock_multiplier(session)
+    if multiplier != 1.0:
+        parts.append(f"{multiplier:g}x time acceleration")
     return "    •    ".join(parts)
 
 

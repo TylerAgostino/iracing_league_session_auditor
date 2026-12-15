@@ -139,7 +139,9 @@ class TestBuildTimelineImage(unittest.TestCase):
         self.assertEqual(args[0], TIMELINE_EVENTS)
         self.assertIn("Weather timeline", kwargs["title"])
         self.assertEqual(
-            kwargs["header"], "Temp 78\u00b0F / 25.6\u00b0C    \u2022    Humidity 45%"
+            kwargs["header"],
+            "Temp 78\u00b0F / 25.6\u00b0C    \u2022    Humidity 45%"
+            "    \u2022    2x time acceleration",
         )
         # Subsession bands are passed through for the shared time axis.
         self.assertTrue(kwargs["schedule"])
@@ -159,6 +161,18 @@ class TestBuildTimelineImage(unittest.TestCase):
     def test_timeline_header_omits_missing_fields(self) -> None:
         self.assertEqual(_timeline_header({"weather": {}}), "")
         self.assertEqual(_timeline_header({}), "")
+
+    def test_timeline_header_states_fractional_acceleration(self) -> None:
+        session = {
+            "weather": {
+                "rel_humidity": 60,
+                "simulated_time_multiplier": 2.5,
+            }
+        }
+        self.assertEqual(
+            _timeline_header(session),
+            "Humidity 60%    \u2022    2.5x time acceleration",
+        )
 
     def test_timeline_render_failure_returns_none(self) -> None:
         with patch(

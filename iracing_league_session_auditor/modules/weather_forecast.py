@@ -315,12 +315,14 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     if session.get("is_heat_racing") and isinstance(heat_info, dict):
         add("Practice", heat_info.get("pre_qual_practice_length_minutes"))
         add("Qualifying", heat_info.get("qual_length_minutes"))
-        add("Practice", heat_info.get("pre_main_practice_length_minutes"))
         add("Heats", heat_info.get("heat_length_minutes"))
         if heat_info.get("consolation_run_always") or heat_info.get(
             "consolation_num_to_consolation"
         ):
             add("Consolation", heat_info.get("consolation_first_session_length_minutes"))
+        # Pre-main practice is the warmup between the last heat and the
+        # feature, not a slot before the heats.
+        add("Warmup", heat_info.get("pre_main_practice_length_minutes"))
         add("Feature", heat_info.get("main_length_minutes"))
         return _apply_simulated_start_offsets(segments, session)
 
@@ -393,8 +395,15 @@ def _apply_simulated_start_offsets(
             return []
     elif multiplier != 1 or not offsets_ok:
         return segments
-    for segment, start in zip(segments, starts):
+    for index, (segment, start) in enumerate(zip(segments, starts)):
+        length = segment["length_min"]
+        if index + 1 < len(starts):
+            # A configured length can overshoot the next subsession's
+            # start (heat blocks report a per-run length, not the whole
+            # block's span); the payload's own offsets bound it.
+            length = min(length, starts[index + 1] - start)
         segment["start_min"] = start
+        segment["length_min"] = length
     return segments
 
 

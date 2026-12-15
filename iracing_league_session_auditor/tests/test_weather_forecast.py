@@ -304,7 +304,7 @@ class TestSessionSchedule(unittest.TestCase):
             ],
         )
 
-    def test_heat_pre_qual_qualifying_and_pre_main_practice_order(self):
+    def test_heat_phases_run_practice_qualifying_heats_warmup_feature(self):
         session = {
             "is_heat_racing": True,
             "heat_ses_info": {
@@ -320,8 +320,8 @@ class TestSessionSchedule(unittest.TestCase):
             [
                 {"label": "Practice", "start_min": 0, "length_min": 10},
                 {"label": "Qualifying", "start_min": 10, "length_min": 5},
-                {"label": "Practice", "start_min": 15, "length_min": 10},
-                {"label": "Heats", "start_min": 25, "length_min": 15},
+                {"label": "Heats", "start_min": 15, "length_min": 15},
+                {"label": "Warmup", "start_min": 30, "length_min": 10},
                 {"label": "Feature", "start_min": 40, "length_min": 20},
             ],
         )
@@ -376,6 +376,62 @@ class TestSessionSchedule(unittest.TestCase):
                 {"label": "Heats", "start_min": 85.0, "length_min": 15},
                 {"label": "Consolation", "start_min": 115.0, "length_min": 15},
                 {"label": "Feature", "start_min": 175.0, "length_min": 15},
+            ],
+        )
+
+    def test_heat_run_order_places_warmup_after_heats(self):
+        # Ground truth from a 24h heat payload: with simulated start
+        # offsets 850/980/1235/1250 from a 11:30 session clock, the
+        # subsessions run Qualifying 01:40, Heats 03:50, Warmup 08:05,
+        # Feature 08:20 - the pre-main practice slot is the warmup.
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 840,
+                "qual_length_minutes": 120,
+                "heat_length_minutes": 240,
+                "pre_main_practice_length_minutes": 5,
+                "main_length_minutes": 240,
+            },
+            "weather": {
+                "simulated_time_multiplier": 1,
+                "simulated_time_offsets": [850, 980, 1235, 1250],
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0.0, "length_min": 840},
+                {"label": "Qualifying", "start_min": 850.0, "length_min": 120},
+                {"label": "Heats", "start_min": 980.0, "length_min": 240},
+                {"label": "Warmup", "start_min": 1235.0, "length_min": 5},
+                {"label": "Feature", "start_min": 1250.0, "length_min": 240},
+            ],
+        )
+
+    def test_offsets_clip_a_phase_that_overshoots_the_next_start(self):
+        # heat_length_minutes is a per-run length; when the next
+        # subsession starts earlier on the clock, the offsets bound the
+        # block instead of letting bands overlap.
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 0,
+                "qual_length_minutes": 0,
+                "heat_length_minutes": 240,
+                "pre_main_practice_length_minutes": 0,
+                "main_length_minutes": 60,
+            },
+            "weather": {
+                "simulated_time_multiplier": 1,
+                "simulated_time_offsets": [15],
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Heats", "start_min": 0.0, "length_min": 15},
+                {"label": "Feature", "start_min": 15.0, "length_min": 60},
             ],
         )
 
