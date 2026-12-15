@@ -214,6 +214,22 @@ class TestRenderWeatherTimelineChart(unittest.TestCase):
             ],
         )
 
+    def test_clock_time_labels(self):
+        self.assertEqual(weather_chart._clock_time(4.0, -120.0), "02:00")
+        self.assertEqual(weather_chart._clock_time(4.0, 0.0), "04:00")
+        self.assertEqual(weather_chart._clock_time(4.0, 1495.0), "04:55")
+        self.assertEqual(weather_chart._clock_time(12.5, 0.0), "12:30")
+        self.assertEqual(weather_chart._clock_time(23.0, 120.0), "01:00")
+
+    def test_clock_axis_renders(self):
+        png = weather_chart.render_weather_timeline_chart(
+            self.EVENTS,
+            "Weather timeline - Clock",
+            schedule=[{"label": "Race", "start_min": 0, "length_min": 120}],
+            start_clock_hour=4.0,
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
 
 if __name__ == "__main__":
     unittest.main()

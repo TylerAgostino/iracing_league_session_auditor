@@ -113,6 +113,7 @@ TIMELINE_SESSION = {
         "temp_units": 0,
         "temp_value": 78,
         "rel_humidity": 45,
+        "time_of_day": 4,
     },
 }
 
@@ -139,6 +140,8 @@ class TestBuildTimelineImage(unittest.TestCase):
         )
         # Subsession bands are passed through for the shared time axis.
         self.assertTrue(kwargs["schedule"])
+        # The weather block's time_of_day anchors the chart's clock axis.
+        self.assertEqual(kwargs["start_clock_hour"], 4.0)
 
     def test_timeline_header_metric_conversion(self) -> None:
         session = {

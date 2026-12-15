@@ -412,10 +412,10 @@ class TestSessionSchedule(unittest.TestCase):
             [{"label": "Race", "start_min": 0.0, "length_min": 30}],
         )
 
-    def test_time_acceleration_omits_schedule_bands_with_warning(self):
-        # multiplier != 1 means subsession wall-clock timing on the
-        # forecast timeline is undefined by any public contract: no
-        # placement is invented, bands are dropped and the reason logged.
+    def test_time_acceleration_uses_payload_offsets(self):
+        # The weather timeline runs on the session clock and the offsets
+        # live on the weather block, so under time acceleration the
+        # payload's own placements are used verbatim.
         session = self._heat_session()
         session["weather"] = {
             "simulated_time_multiplier": 2,
@@ -425,27 +425,81 @@ class TestSessionSchedule(unittest.TestCase):
         # modules disable logging process-wide, which would swallow it.
         with patch.object(weather_forecast.log, "warning") as warn:
             schedule = weather_forecast.session_schedule(session)
-        self.assertEqual(schedule, [])
-        self.assertTrue(warn.called)
-        self.assertIn("simulated_time_multiplier", warn.call_args.args[0])
-        self.assertEqual(warn.call_args.args[1], 2)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 85, 115, 175]
+        )
+        self.assertFalse(warn.called)
 
-    def test_time_acceleration_omits_schedule_even_without_offsets(self):
-        session = self._heat_session()
-        session["weather"] = {"simulated_time_multiplier": 3}
-        with patch.object(weather_forecast.log, "warning") as warn:
-            self.assertEqual(weather_forecast.session_schedule(session), [])
-        self.assertTrue(warn.called)
+    def test_time_acceleration_malformed_offsets_omit_bands_with_warning(self):
+        # Accelerated with offsets that do not describe the run order: no
+        # placement is invented, bands are dropped and the reason logged.
+        for offsets in ([115, 85, 175], [85, 115], [85, True, 175], None):
+            with self.subTest(offsets=offsets):
+                session = self._heat_session()
+                session["weather"] = {
+                    "simulated_time_multiplier": 2,
+                    "simulated_time_offsets": offsets,
+                }
+                with patch.object(weather_forecast.log, "warning") as warn:
+                    self.assertEqual(weather_forecast.session_schedule(session), [])
+                self.assertTrue(warn.called)
+                self.assertIn("simulated_time_multiplier", warn.call_args.args[0])
 
     def test_offsets_ignored_without_explicit_real_time_multiplier(self):
-        # Raw offset consumption is only verified at multiplier 1; with the
-        # field absent, fall back to the config-contiguous baseline rather
-        # than trusting unverified offsets.
+        # With no multiplier at all, fall back to the config-contiguous
+        # baseline rather than trusting unverified offsets; consumption is
+        # only stated for payloads that declare an acceleration rate.
         session = self._heat_session()
         session["weather"] = {"simulated_time_offsets": [85, 115, 175]}
         schedule = weather_forecast.session_schedule(session)
         self.assertEqual(
             [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+
+class TestSessionStartClockHour(unittest.TestCase):
+    def test_time_of_day_preferred(self):
+        session = {
+            "weather": {
+                "time_of_day": 16,
+                "simulated_start_time": "2026-03-01T12:00:00",
+            }
+        }
+        self.assertEqual(weather_forecast.session_start_clock_hour(session), 16.0)
+
+    def test_fractional_time_of_day(self):
+        session = {"weather": {"time_of_day": 4.5}}
+        self.assertEqual(
+            weather_forecast.session_start_clock_hour(session), 4.5
+        )
+
+    def test_falls_back_to_simulated_start_time(self):
+        session = {"weather": {"simulated_start_time": "2026-03-01T12:30:05"}}
+        self.assertAlmostEqual(
+            weather_forecast.session_start_clock_hour(session), 12.5 + 5 / 3600
+        )
+
+    def test_out_of_range_time_of_day_falls_back(self):
+        session = {
+            "weather": {
+                "time_of_day": 27.0,
+                "simulated_start_time": "2026-03-01T08:00:00",
+            }
+        }
+        self.assertEqual(weather_forecast.session_start_clock_hour(session), 8.0)
+
+    def test_missing_or_unusable_returns_none(self):
+        self.assertIsNone(weather_forecast.session_start_clock_hour({}))
+        self.assertIsNone(weather_forecast.session_start_clock_hour({"weather": {}}))
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour(
+                {"weather": {"time_of_day": True}}
+            )
+        )
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour(
+                {"weather": {"simulated_start_time": "not-a-date"}}
+            )
         )
 
 

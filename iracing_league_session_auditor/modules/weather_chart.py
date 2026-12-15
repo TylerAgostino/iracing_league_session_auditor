@@ -24,6 +24,7 @@ matplotlib.use("Agg")  # headless rendering; must precede pyplot import
 from matplotlib import dates as mdates  # noqa: E402
 from matplotlib import pyplot as plt  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
+from matplotlib.ticker import FuncFormatter  # noqa: E402
 
 from . import weather_forecast  # noqa: E402
 
@@ -97,6 +98,7 @@ def render_weather_timeline_chart(
     title: str,
     header: str | None = None,
     schedule: list[dict] | None = None,
+    start_clock_hour: float | None = None,
 ) -> bytes:
     """
     Render a session weather event timeline as a PNG.
@@ -106,7 +108,10 @@ def render_weather_timeline_chart(
     from its ``start_min`` (minutes from session start) until the next
     event. The body is one horizontal strip of colored condition bands with
     labeled subsession bands behind it; ``header`` (the session's constant
-    temperature/humidity) is printed above the strip.
+    temperature/humidity) is printed above the strip. With
+    ``start_clock_hour`` set, the axis is labeled in 24-hour time of day
+    (the clock the weather simulation runs on) and the legend moves below
+    the plot; without it, the axis stays in minutes from session start.
     """
     if not events:
         raise ValueError("cannot render a weather timeline with no events")
@@ -125,7 +130,8 @@ def render_weather_timeline_chart(
         fig.suptitle(title, fontsize=14)
         if header:
             fig.text(0.5, 0.845, header, ha="center", fontsize=11, color="#c9cedb")
-        fig.subplots_adjust(top=0.74, bottom=0.16, left=0.03, right=0.985)
+        bottom = 0.16 if start_clock_hour is None else 0.30
+        fig.subplots_adjust(top=0.74, bottom=bottom, left=0.03, right=0.985)
 
         for segment in schedule:
             color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
@@ -166,6 +172,13 @@ def render_weather_timeline_chart(
         for _, _, label in _condition_bands(events, x_max):
             if label not in seen_labels:
                 seen_labels.append(label)
+        if start_clock_hour is None:
+            legend_kwargs = {"loc": "lower right"}
+        else:
+            # Time-of-day ticks are self-describing, so the legend can live
+            # below the plot instead of risking overlap with the subsession
+            # labels that occupy the top of the axes.
+            legend_kwargs = {"loc": "upper center", "bbox_to_anchor": (0.5, -0.10)}
         axis.legend(
             handles=[
                 Patch(
@@ -174,22 +187,35 @@ def render_weather_timeline_chart(
                 )
                 for label in seen_labels
             ],
-            loc="upper right",
             ncol=min(len(seen_labels), 4),
             framealpha=0.6,
             fontsize=8,
             borderpad=0.3,
+            **legend_kwargs,
         )
 
         axis.set_xlim(x_min, x_max)
         axis.set_ylim(-0.35, 2.05)
         axis.set_yticks([])
-        axis.set_xlabel("minutes from session start")
+        if start_clock_hour is None:
+            axis.set_xlabel("minutes from session start")
+        else:
+            axis.xaxis.set_major_formatter(
+                FuncFormatter(
+                    lambda value, _tick: _clock_time(start_clock_hour, value)
+                )
+            )
 
         buffer = io.BytesIO()
         fig.savefig(buffer, format="png", dpi=DPI)
     plt.close(fig)
     return buffer.getvalue()
+
+
+def _clock_time(start_hour: float, minutes: float) -> str:
+    """24-hour clock label ``HH:MM`` at ``minutes`` after a ``start_hour`` start."""
+    total = int(round(start_hour * 60.0 + minutes)) % (24 * 60)
+    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 def _condition_bands(
