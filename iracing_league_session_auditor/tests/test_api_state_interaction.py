@@ -1,8 +1,10 @@
+import copy
 import os
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+from ..cli import _session_state_id
 from ..modules.api import iRacingAPIHandler
 from ..modules.state_manager import StateManager
 from ..modules.types import SessionDefinition
@@ -180,3 +182,62 @@ class TestApiStateManagerInteraction(unittest.TestCase):
             unittest.mock.ANY,  # We don't care about the exact dict passed
             sort_keys=True,
         )
+
+
+class TestSharedLaunchAtStateId(unittest.TestCase):
+    """A league may schedule several sessions that start at the same instant;
+    state keyed by launch_at makes them repost every poll."""
+
+    def setUp(self) -> None:
+        self.handler = iRacingAPIHandler.__new__(iRacingAPIHandler)
+        self.temp_file = tempfile.NamedTemporaryFile(delete=False)
+        self.temp_file.write(b"[]")
+        self.temp_file.close()
+
+    def tearDown(self) -> None:
+        os.unlink(self.temp_file.name)
+
+    def _session(self, sid: int, pid: int, temp: int) -> SessionDefinition:
+        return {
+            "session_id": sid,
+            "private_session_id": pid,
+            "launch_at": "2027-12-13T13:00:00Z",
+            "weather": {
+                "temp_value": temp,
+                "weather_url": "https://cdn/5599.json?X-Amz-Date=OLD&X-Amz-Signature=OLD",
+            },
+        }
+
+    def test_distinct_sessions_share_launch_at_get_distinct_ids(self) -> None:
+        a = self._session(1, 101, 78)
+        b = self._session(2, 102, 79)
+        self.assertEqual(a["launch_at"], b["launch_at"])
+        self.assertNotEqual(_session_state_id(a), _session_state_id(b))
+
+    def test_state_id_falls_back_to_launch_at(self) -> None:
+        s: SessionDefinition = {"launch_at": "2027-12-13T13:00:00Z"}
+        self.assertEqual(_session_state_id(s), "2027-12-13T13:00:00Z")
+
+    def test_shared_launch_at_sessions_post_only_on_change(self) -> None:
+        a = self._session(1, 101, 78)
+        b = self._session(2, 102, 79)
+        sm = StateManager(self.temp_file.name)
+
+        def poll() -> int:
+            return sum(
+                sm.item_changed(_session_state_id(s), self.handler.session_hash(copy.deepcopy(s)))
+                for s in (a, b)
+            )
+
+        self.assertEqual(poll(), 2)  # both new
+        self.assertEqual(poll(), 0)  # unchanged: no repost despite shared launch_at
+
+        # Rotating the signed forecast URL must not repost.
+        a["weather"]["weather_url"] = (
+            "https://cdn/5599.json?X-Amz-Date=NEW&X-Amz-Signature=NEW"
+        )
+        self.assertEqual(poll(), 0)
+
+        # A real weather content change must repost.
+        b["weather"]["temp_value"] = 90
+        self.assertEqual(poll(), 1)

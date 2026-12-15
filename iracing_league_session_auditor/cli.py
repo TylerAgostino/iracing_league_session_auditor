@@ -117,6 +117,25 @@ def _timeline_header(session: SessionDefinition) -> str:
     return "    •    ".join(parts)
 
 
+def _session_state_id(session: SessionDefinition) -> str:
+    """
+    Unique, stable key for one session's audit state.
+
+    ``launch_at`` is not unique: a league can schedule several sessions that
+    start at the same instant (multiclass, or two groups with the same start).
+    Keying state by ``launch_at`` makes those sessions share a single entry,
+    so each poll one session's hash overwrites the other's and both look
+    changed - re-posting every session at that start time, on every poll. The
+    iRacing session id is unique and stable, so prefer it; a time change is
+    still caught because ``launch_at`` remains part of the content hash.
+    """
+    for field in ("private_session_id", "session_id"):
+        value = session.get(field)
+        if value not in (None, ""):
+            return str(value)
+    return str(session["launch_at"])
+
+
 def run_validation(
     league_id: int,
     expectations_path: str | None = None,
@@ -161,8 +180,7 @@ def run_validation(
     with StateManager(state_path) as state_manager:
         for session in sessions:
             assert isinstance(session, dict)
-            assert isinstance(session["launch_at"], str)
-            id: str = session["launch_at"]
+            id: str = _session_state_id(session)
             hash = api_handler.session_hash(session)
             if state_manager.item_changed(id, hash) or force:
                 if expectations_path:
