@@ -310,33 +310,57 @@ def _annotated_schedule(
 
 
 
+# Round clock-tick intervals in clock minutes, each a whole multiple of an
+# hour (or day) so ticks always land on a readable time of day.
+_CLOCK_TICK_STEPS: tuple[int, ...] = (15, 30, 60, 120, 180, 360, 720, 1440, 2880)
+_MAX_MAJOR_TICKS = 30  # rotated whole/half-hour labels stay readable to ~30
+_MAX_MINOR_TICKS = 120
+
+
+def _pick_tick_step(span_min: float, max_ticks: int) -> int:
+    """Smallest round step (clock minutes) that yields at most ``max_ticks``."""
+    for step in _CLOCK_TICK_STEPS:
+        if span_min / step <= max_ticks:
+            return step
+    return _CLOCK_TICK_STEPS[-1]
+
+
 def _apply_round_clock_axis(fig, axis, times: list) -> None:
     """
-    Label the shared time axis on round clock times: major ticks on whole
-    hours (halves when the span is short), minor ticks on quarter hours,
-    as ``HH:MM``. Rotates the labels when they would crowd.
+    Label the shared time axis on round clock times. The major-tick interval
+    widens with the span - whole/half hours for short sessions, 6/12/24-hourly
+    for multi-day ones - so a ten-day forecast stays legible; minor ticks stay
+    one or more steps finer. Labels carry the calendar date once the span runs
+    past about a day, and rotate when they would crowd.
     """
     span_min = (times[-1] - times[0]).total_seconds() / 60.0
-    major_step = 30 if span_min <= 600.0 else 60
-    stamp = times[0].replace(minute=0, second=0, microsecond=0)
-    minors: list = []
-    majors: list = []
-    while stamp <= times[-1] + timedelta(minutes=1):
-        if stamp >= times[0]:
-            minors.append(stamp)
-            if stamp.minute % major_step == 0:
-                majors.append(stamp)
-        stamp += timedelta(minutes=15)
-    axis.set_xticks(majors)
-    axis.set_xticks(minors, minor=True)
+    major_step = _pick_tick_step(span_min, _MAX_MAJOR_TICKS)
+    minor_step = _pick_tick_step(span_min, _MAX_MINOR_TICKS)
+    if minor_step >= major_step:
+        minor_step = _CLOCK_TICK_STEPS[max(0, _CLOCK_TICK_STEPS.index(major_step) - 1)]
+
+    def _ticks(step: int) -> list:
+        base = times[0].replace(hour=0, minute=0, second=0, microsecond=0)
+        first = math.ceil(((times[0] - base).total_seconds() / 60.0) / step - 1e-9)
+        stamp = base + timedelta(minutes=first * step)
+        out: list = []
+        while stamp <= times[-1]:
+            out.append(stamp)
+            stamp += timedelta(minutes=step)
+        return out
+
+    axis.set_xticks(_ticks(major_step))
+    axis.set_xticks(_ticks(minor_step), minor=True)
     axis.tick_params(axis="x", which="minor", length=3)
+    multi_day = span_min > 36 * 60.0
+    fmt = "%b %d\n%H:%M" if multi_day else "%H:%M"
     axis.xaxis.set_major_formatter(
-        FuncFormatter(lambda value, _tick: num2date(value).strftime("%H:%M"))
+        FuncFormatter(lambda value, _tick: num2date(value).strftime(fmt))
     )
-    rotated = len(majors) > 20
+    rotated = multi_day or len(axis.get_xticks()) > 20
     plt.setp(axis.get_xticklabels(), rotation=90 if rotated else 0, ha="center")
     if rotated:
-        fig.subplots_adjust(bottom=0.26)
+        fig.subplots_adjust(bottom=0.32 if multi_day else 0.26)
 
 
 def _condition_bands(
@@ -639,7 +663,13 @@ def _draw_schedule(
             axis.axvspan(x0, x1, color=color, alpha=0.13, zorder=0)
     top = axes[0]
     top_limit = top.get_ylim()[1]
-    labels = _schedule_labels(anchor, schedule)
+    # When the axis spans more than a day its labels carry the calendar
+    # date, so the band captions must too - a bare HH:MM is otherwise
+    # ambiguous about which day the subsession runs.
+    multi_day = isinstance(anchor, datetime) and bool(times) and (
+        times[-1] - times[0] > timedelta(hours=36)
+    )
+    labels = _schedule_labels(anchor, schedule, multi_day)
     for index, (segment, label) in enumerate(zip(schedule, labels)):
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
         top.annotate(
@@ -652,22 +682,26 @@ def _draw_schedule(
         )
 
 
-def _schedule_labels(anchor, schedule: list[dict]) -> list[str]:
+def _schedule_labels(anchor, schedule: list[dict], show_date: bool = False) -> list[str]:
     """
     Display text for each schedule band.
 
     With a real wall-clock (``datetime``) anchor, a subsession whose start
     falls between the quarter-hour axis ticks is captioned with its exact
-    time (``Label HH:MM``); starts that land on a tick read straight off
-    the axis and keep the bare label. A minute-offset anchor carries no
-    time of day, so every label stays bare.
+    time (``Label HH:MM``); starts that land on a tick read straight off the
+    axis and keep the bare label. When ``show_date`` is set (spans longer than
+    a day, where the quarter-hour grid no longer resolves an unambiguous time)
+    every band instead carries its exact date and time (``Label Mon DD HH:MM``).
+    A minute-offset anchor carries no time of day, so every label stays bare.
     """
     labels: list[str] = []
     for segment in schedule:
         label = segment["label"]
         if isinstance(anchor, datetime):
             start = anchor + timedelta(minutes=segment["start_min"])
-            if start.second != 0 or start.minute % 15 != 0:
+            if show_date:
+                label = f"{label} {start:%b %d %H:%M}"
+            elif start.second != 0 or start.minute % 15 != 0:
                 label = f"{label} {start:%H:%M}"
         labels.append(label)
     return labels

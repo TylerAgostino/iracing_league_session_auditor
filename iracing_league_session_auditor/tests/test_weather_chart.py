@@ -309,6 +309,51 @@ class TestRenderWeatherTimelineChart(unittest.TestCase):
             ["Race", "Warmup"],
         )
 
+    def test_clock_axis_widens_major_step_for_multi_day_span(self):
+        # A ~10-day forecast would put 240 hourly labels on the axis; the
+        # axis must coarsen to at most _MAX_MAJOR_TICKS and date-stamp them.
+        times = [datetime(2026, 5, 15, 5, 30), datetime(2026, 5, 25, 13, 30)]
+        fig, axis = plt.subplots()
+        try:
+            weather_chart._apply_round_clock_axis(fig, axis, times)
+            majors = list(axis.get_xticks())
+            labels = [t.get_text() for t in axis.get_xticklabels()]
+        finally:
+            plt.close(fig)
+        self.assertGreater(len(majors), 1)
+        self.assertLessEqual(len(majors), weather_chart._MAX_MAJOR_TICKS)
+        self.assertTrue(all(b > a for a, b in zip(majors, majors[1:])))
+        # Every major carries a calendar date once the span runs past a day.
+        for label in labels:
+            self.assertRegex(label, r"[A-Z][a-z]{2} \d{2}\n\d{2}:\d{2}")
+
+    def test_clock_axis_single_line_below_one_day(self):
+        # A sub-day span keeps bare HH:MM labels - no date, whole-hour majors.
+        times = [datetime(2026, 5, 15, 11, 30), datetime(2026, 5, 16, 8, 30)]
+        fig, axis = plt.subplots()
+        try:
+            weather_chart._apply_round_clock_axis(fig, axis, times)
+            labels = [t.get_text() for t in axis.get_xticklabels()]
+        finally:
+            plt.close(fig)
+        self.assertGreater(len(labels), 1)
+        for label in labels:
+            self.assertNotIn("\n", label)
+            self.assertRegex(label, r"\d{2}:\d{2}")
+
+    def test_schedule_labels_show_date_for_long_spans(self):
+        # A subsession days apart cannot be pinned by HH:MM alone; show_date
+        # captions each band with its calendar date and time.
+        anchor = datetime(2026, 5, 15, 11, 30)
+        schedule = [
+            {"label": "Practice", "start_min": 0, "length_min": 240},
+            {"label": "Feature", "start_min": 13920, "length_min": 240},
+        ]
+        self.assertEqual(
+            weather_chart._schedule_labels(anchor, schedule, show_date=True),
+            ["Practice May 15 11:30", "Feature May 25 03:30"],
+        )
+
     def test_rotated_clock_axis_renders(self):
         # 2x over ~27 timeline hours: >20 whole-hour clock labels force
         # rotated ticks; must still render.

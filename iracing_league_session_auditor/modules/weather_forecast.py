@@ -278,6 +278,62 @@ def convert_temp(temp_c: float | None, use_fahrenheit: bool) -> float | None:
     return temp_c
 
 
+_HEAT_PHASE_ORDER: tuple[str, ...] = (
+    "Practice",
+    "Qualifying",
+    "Heats",
+    "Consolation",
+    "Warmup",
+    "Feature",
+)
+
+# heat_ses_info field carrying each heat-phase block's configured length.
+_HEAT_LENGTH_KEYS: dict[str, str] = {
+    "Practice": "pre_qual_practice_length_minutes",
+    "Qualifying": "qual_length_minutes",
+    "Heats": "heat_length_minutes",
+    "Consolation": "consolation_first_session_length_minutes",
+    "Warmup": "pre_main_practice_length_minutes",
+    "Feature": "main_length_minutes",
+}
+
+
+def _usable_time_offsets(session: dict[str, Any]) -> list[float] | None:
+    """
+    Strictly increasing ``weather.simulated_time_offsets`` as floats, or
+    ``None`` when absent or malformed. These are minutes from session start,
+    on the simulation clock, at which each subsession after the first begins.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return None
+    offsets = weather.get("simulated_time_offsets")
+    if not isinstance(offsets, list) or not offsets:
+        return None
+    values: list[float] = []
+    for raw in offsets:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        values.append(float(raw))
+    if any(current <= previous for previous, current in zip(values, values[1:])):
+        return None
+    return values
+
+
+def _heat_phase_labels(subsession_count: int) -> list[str] | None:
+    """
+    Heat running order for a session with ``subsession_count`` subsessions, or
+    ``None`` when the count is not a recognized heat format. Consolation runs
+    in the six-block format and is dropped in the five-block one.
+    """
+    if subsession_count == len(_HEAT_PHASE_ORDER):
+        return list(_HEAT_PHASE_ORDER)
+    without_consolation = [phase for phase in _HEAT_PHASE_ORDER if phase != "Consolation"]
+    if subsession_count == len(without_consolation):
+        return without_consolation
+    return None
+
+
 def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Derive on-track time segments from a session payload's timing fields.
@@ -313,6 +369,30 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
 
     heat_info = session.get("heat_ses_info")
     if session.get("is_heat_racing") and isinstance(heat_info, dict):
+        offsets = _usable_time_offsets(session)
+        phase_labels = (
+            _heat_phase_labels(len(offsets) + 1) if offsets is not None else None
+        )
+        if phase_labels is not None:
+            # The payload's subsession offsets enumerate the blocks that
+            # actually run. iRacing's consolation flags (run_always /
+            # num_to_consolation) are unreliable, but an offset landing on
+            # the consolation slot proves it does. Build exactly that many
+            # blocks in heat running order; _apply_simulated_start_offsets
+            # then anchors each to its real clock start.
+            for phase in phase_labels:
+                length = heat_info.get(_HEAT_LENGTH_KEYS[phase])
+                if isinstance(length, bool) or not isinstance(length, (int, float)):
+                    length = 0
+                segments.append(
+                    {"label": phase, "start_min": offset, "length_min": length}
+                )
+                offset += length
+            return _apply_simulated_start_offsets(segments, session)
+        # No usable offsets: fall back to the configured phase lengths alone.
+        # Heats collapse to one block, consolation is included only when its
+        # flags say so, and pre-main practice is the warmup between the last
+        # heat and the feature, not a slot before the heats.
         add("Practice", heat_info.get("pre_qual_practice_length_minutes"))
         add("Qualifying", heat_info.get("qual_length_minutes"))
         add("Heats", heat_info.get("heat_length_minutes"))
@@ -320,8 +400,6 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
             "consolation_num_to_consolation"
         ):
             add("Consolation", heat_info.get("consolation_first_session_length_minutes"))
-        # Pre-main practice is the warmup between the last heat and the
-        # feature, not a slot before the heats.
         add("Warmup", heat_info.get("pre_main_practice_length_minutes"))
         add("Feature", heat_info.get("main_length_minutes"))
         return _apply_simulated_start_offsets(segments, session)
