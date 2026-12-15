@@ -409,6 +409,40 @@ class TestSessionSchedule(unittest.TestCase):
             ],
         )
 
+    def test_time_acceleration_includes_consolation_from_offsets(self):
+        # Ground truth from a 10-day 8x payload: consolation_run_always is
+        # false and num_to_consolation is 0, yet five subsession offsets mean
+        # six blocks actually run - the consolation slot is present, and every
+        # subsession is placed at its real accelerated clock start.
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 240,
+                "qual_length_minutes": 240,
+                "heat_length_minutes": 240,
+                "consolation_first_session_length_minutes": 240,
+                "consolation_run_always": False,
+                "consolation_num_to_consolation": 0,
+                "pre_main_practice_length_minutes": 240,
+                "main_length_minutes": 240,
+            },
+            "weather": {
+                "simulated_time_multiplier": 8,
+                "simulated_time_offsets": [2000, 4000, 6040, 11920, 13920],
+            },
+        }
+        with patch.object(weather_forecast.log, "warning") as warn:
+            schedule = weather_forecast.session_schedule(session)
+        self.assertFalse(warn.called)
+        self.assertEqual(
+            [segment["label"] for segment in schedule],
+            ["Practice", "Qualifying", "Heats", "Consolation", "Warmup", "Feature"],
+        )
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule],
+            [0.0, 2000.0, 4000.0, 6040.0, 11920.0, 13920.0],
+        )
+
     def test_offsets_clip_a_phase_that_overshoots_the_next_start(self):
         # heat_length_minutes is a per-run length; when the next
         # subsession starts earlier on the clock, the offsets bound the

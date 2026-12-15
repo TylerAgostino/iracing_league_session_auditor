@@ -8,9 +8,10 @@ import io
 import json
 import os
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import matplotlib
+import matplotlib.dates
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402
@@ -145,6 +146,42 @@ class TestRenderForecastChart(unittest.TestCase):
                 points, title="Scheduled", schedule=schedule
             )
             self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_accelerated_forecast_bands_span_clock_time(self):
+        # The forecast axis is wall-clock, so a 240-real-minute subsession at
+        # 8x acceleration covers 1920 clock minutes; a band is capped at the
+        # next subsession's start so acceleration can never overlap neighbours.
+        base = datetime(2026, 5, 15, 11, 30)
+        times = [base, base + timedelta(minutes=14520)]
+        points = [
+            {"timestamp": times[0], "minutes_from_start": 0, "temp_c": 20.0},
+            {"timestamp": times[1], "minutes_from_start": 14520, "temp_c": 21.0},
+        ]
+        schedule = [
+            {"label": "Practice", "start_min": 0.0, "length_min": 240.0},
+            {"label": "Qualifying", "start_min": 500.0, "length_min": 240.0},
+            {"label": "Feature", "start_min": 14400.0, "length_min": 240.0},
+        ]
+        fig, axes = plt.subplots(2, 1)
+        try:
+            weather_chart._draw_schedule(axes, times, points, schedule, clock_multiplier=8)
+            widths_min = [r.get_width() * 1440 for r in axes[0].patches]
+        finally:
+            plt.close(fig)
+        # Practice would run to 1920 but Quali starts at 500, so it caps there.
+        self.assertAlmostEqual(widths_min[0], 500, places=1)
+        # Qualifying is fully inside the forecast: full 240 * 8 = 1920 minutes.
+        self.assertAlmostEqual(widths_min[1], 1920, places=1)
+        # Feature would run to 14400 + 1920 = 16320, past the forecast end
+        # (14520), so it is capped at the plotted maximum to keep the axis
+        # from autoscaling into the data-less interval.
+        self.assertAlmostEqual(widths_min[2], 120, places=1)
+        feature_right = axes[0].patches[2].get_x() + axes[0].patches[2].get_width()
+        self.assertAlmostEqual(
+            feature_right,
+            matplotlib.dates.date2num(base + timedelta(minutes=14520)),
+            places=4,
+        )
 
     def test_schedule_on_points_without_anchor_is_tolerated(self):
         # Points lacking both timestamp and minutes_from_start still render;
@@ -307,6 +344,51 @@ class TestRenderWeatherTimelineChart(unittest.TestCase):
         self.assertEqual(
             weather_chart._schedule_labels(0, schedule),
             ["Race", "Warmup"],
+        )
+
+    def test_clock_axis_widens_major_step_for_multi_day_span(self):
+        # A ~10-day forecast would put 240 hourly labels on the axis; the
+        # axis must coarsen to at most _MAX_MAJOR_TICKS and date-stamp them.
+        times = [datetime(2026, 5, 15, 5, 30), datetime(2026, 5, 25, 13, 30)]
+        fig, axis = plt.subplots()
+        try:
+            weather_chart._apply_round_clock_axis(fig, axis, times)
+            majors = list(axis.get_xticks())
+            labels = [t.get_text() for t in axis.get_xticklabels()]
+        finally:
+            plt.close(fig)
+        self.assertGreater(len(majors), 1)
+        self.assertLessEqual(len(majors), weather_chart._MAX_MAJOR_TICKS)
+        self.assertTrue(all(b > a for a, b in zip(majors, majors[1:])))
+        # Every major carries a calendar date once the span runs past a day.
+        for label in labels:
+            self.assertRegex(label, r"[A-Z][a-z]{2} \d{2}\n\d{2}:\d{2}")
+
+    def test_clock_axis_single_line_below_one_day(self):
+        # A sub-day span keeps bare HH:MM labels - no date, whole-hour majors.
+        times = [datetime(2026, 5, 15, 11, 30), datetime(2026, 5, 16, 8, 30)]
+        fig, axis = plt.subplots()
+        try:
+            weather_chart._apply_round_clock_axis(fig, axis, times)
+            labels = [t.get_text() for t in axis.get_xticklabels()]
+        finally:
+            plt.close(fig)
+        self.assertGreater(len(labels), 1)
+        for label in labels:
+            self.assertNotIn("\n", label)
+            self.assertRegex(label, r"\d{2}:\d{2}")
+
+    def test_schedule_labels_show_date_for_long_spans(self):
+        # A subsession days apart cannot be pinned by HH:MM alone; show_date
+        # captions each band with its calendar date and time.
+        anchor = datetime(2026, 5, 15, 11, 30)
+        schedule = [
+            {"label": "Practice", "start_min": 0, "length_min": 240},
+            {"label": "Feature", "start_min": 13920, "length_min": 240},
+        ]
+        self.assertEqual(
+            weather_chart._schedule_labels(anchor, schedule, show_date=True),
+            ["Practice May 15 11:30", "Feature May 25 03:30"],
         )
 
     def test_rotated_clock_axis_renders(self):
