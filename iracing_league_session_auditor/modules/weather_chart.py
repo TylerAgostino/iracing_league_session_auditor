@@ -99,6 +99,7 @@ def render_weather_timeline_chart(
     header: str | None = None,
     schedule: list[dict] | None = None,
     start_clock_hour: float | None = None,
+    clock_multiplier: float = 1.0,
 ) -> bytes:
     """
     Render a session weather event timeline as a PNG.
@@ -110,8 +111,9 @@ def render_weather_timeline_chart(
     labeled subsession bands behind it; ``header`` (the session's constant
     temperature/humidity) is printed above the strip. With
     ``start_clock_hour`` set, the axis is labeled in 24-hour time of day
-    (the clock the weather simulation runs on) and the legend moves below
-    the plot; without it, the axis stays in minutes from session start.
+    (the simulation clock, advancing ``clock_multiplier`` minutes per
+    timeline minute) and the legend moves below the plot; without it, the
+    axis stays in minutes from session start.
     """
     if not events:
         raise ValueError("cannot render a weather timeline with no events")
@@ -202,7 +204,9 @@ def render_weather_timeline_chart(
         else:
             axis.xaxis.set_major_formatter(
                 FuncFormatter(
-                    lambda value, _tick: _clock_time(start_clock_hour, value)
+                    lambda value, _tick: _clock_time(
+                        start_clock_hour, value, clock_multiplier
+                    )
                 )
             )
 
@@ -212,9 +216,13 @@ def render_weather_timeline_chart(
     return buffer.getvalue()
 
 
-def _clock_time(start_hour: float, minutes: float) -> str:
-    """24-hour clock label ``HH:MM`` at ``minutes`` after a ``start_hour`` start."""
-    total = int(round(start_hour * 60.0 + minutes)) % (24 * 60)
+def _clock_time(start_hour: float, minutes: float, multiplier: float = 1.0) -> str:
+    """
+    24-hour clock label ``HH:MM`` at ``minutes`` on the timeline, where the
+    simulation clock advances ``multiplier`` minutes per timeline minute
+    from a ``start_hour`` start.
+    """
+    total = int(round(start_hour * 60.0 + minutes * multiplier)) % (24 * 60)
     return f"{total // 60:02d}:{total % 60:02d}"
 
 

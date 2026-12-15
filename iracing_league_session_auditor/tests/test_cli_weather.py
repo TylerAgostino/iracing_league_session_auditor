@@ -113,7 +113,10 @@ TIMELINE_SESSION = {
         "temp_units": 0,
         "temp_value": 78,
         "rel_humidity": 45,
-        "time_of_day": 4,
+        "simulated_start_time": "2026-05-15T12:00:00",
+        "simulated_time_multiplier": 2,
+        # Single-segment config: no later subsession starts to place.
+        "simulated_time_offsets": [],
     },
 }
 
@@ -140,8 +143,10 @@ class TestBuildTimelineImage(unittest.TestCase):
         )
         # Subsession bands are passed through for the shared time axis.
         self.assertTrue(kwargs["schedule"])
-        # The weather block's time_of_day anchors the chart's clock axis.
-        self.assertEqual(kwargs["start_clock_hour"], 4.0)
+        # simulated_start_time anchors the clock axis; the multiplier
+        # scales how fast the simulation clock runs per timeline minute.
+        self.assertEqual(kwargs["start_clock_hour"], 12.0)
+        self.assertEqual(kwargs["clock_multiplier"], 2.0)
 
     def test_timeline_header_metric_conversion(self) -> None:
         session = {

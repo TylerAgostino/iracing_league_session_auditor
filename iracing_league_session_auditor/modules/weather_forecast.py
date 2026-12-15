@@ -413,29 +413,42 @@ def session_uses_fahrenheit(session: dict[str, Any]) -> bool:
 
 def session_start_clock_hour(session: dict[str, Any]) -> float | None:
     """
-    Hour of day (0-24, fractional) when the session starts, for the weather
-    timeline's clock axis.
+    Hour of day (0-24, fractional) of the simulation clock at timeline
+    offset 0, for the weather timeline's clock axis.
 
-    The weather block's ``time_of_day`` is the clock the weather
-    simulation runs on, so it anchors the axis; the clock of
-    ``simulated_start_time`` is the fallback. ``None`` when neither is
-    usable (the chart then labels its axis in minutes from session start).
+    The weather document's clock is the simulation clock, whose date-time
+    at offset 0 is ``simulated_start_time``; the clock advances
+    ``session_clock_multiplier`` minutes per timeline minute. The weather
+    block's ``time_of_day`` is the sky-lighting setting, not the offset-0
+    clock (real payloads pair it with unrelated start times), so it is
+    deliberately ignored. ``None`` when there is no usable start time (the
+    chart then labels its axis in minutes from session start).
     """
     weather = session.get("weather")
     if not isinstance(weather, dict):
         return None
-    time_of_day = weather.get("time_of_day")
-    if (
-        isinstance(time_of_day, (int, float))
-        and not isinstance(time_of_day, bool)
-        and 0 <= time_of_day < 24
-    ):
-        return float(time_of_day)
     start = weather.get("simulated_start_time")
-    if isinstance(start, str):
-        try:
-            parsed = datetime.fromisoformat(start)
-        except ValueError:
-            return None
-        return parsed.hour + parsed.minute / 60.0 + parsed.second / 3600.0
-    return None
+    if not isinstance(start, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(start)
+    except ValueError:
+        return None
+    return parsed.hour + parsed.minute / 60.0 + parsed.second / 3600.0
+
+
+def session_clock_multiplier(session: dict[str, Any]) -> float:
+    """
+    Minutes of simulation clock advanced per timeline minute, i.e. the
+    weather block's ``simulated_time_multiplier``; 1.0 when absent or
+    unusable.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return 1.0
+    multiplier = weather.get("simulated_time_multiplier")
+    if isinstance(multiplier, bool):
+        return 1.0
+    if isinstance(multiplier, (int, float)) and multiplier > 0:
+        return float(multiplier)
+    return 1.0

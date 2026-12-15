@@ -458,49 +458,68 @@ class TestSessionSchedule(unittest.TestCase):
 
 
 class TestSessionStartClockHour(unittest.TestCase):
-    def test_time_of_day_preferred(self):
+    def test_simulated_start_time_anchors_offset_zero(self):
+        # Live payload pair: time_of_day (sky lighting) disagrees with the
+        # start time; the start time is the timeline's offset-0 clock.
         session = {
             "weather": {
-                "time_of_day": 16,
-                "simulated_start_time": "2026-03-01T12:00:00",
+                "time_of_day": 4,
+                "simulated_start_time": "2026-05-15T11:30:00",
             }
         }
-        self.assertEqual(weather_forecast.session_start_clock_hour(session), 16.0)
-
-    def test_fractional_time_of_day(self):
-        session = {"weather": {"time_of_day": 4.5}}
         self.assertEqual(
-            weather_forecast.session_start_clock_hour(session), 4.5
+            weather_forecast.session_start_clock_hour(session), 11.5
         )
 
-    def test_falls_back_to_simulated_start_time(self):
-        session = {"weather": {"simulated_start_time": "2026-03-01T12:30:05"}}
+    def test_sub_minute_start_times(self):
+        session = {"weather": {"simulated_start_time": "2026-05-15T12:30:05"}}
         self.assertAlmostEqual(
             weather_forecast.session_start_clock_hour(session), 12.5 + 5 / 3600
         )
 
-    def test_out_of_range_time_of_day_falls_back(self):
-        session = {
-            "weather": {
-                "time_of_day": 27.0,
-                "simulated_start_time": "2026-03-01T08:00:00",
-            }
-        }
-        self.assertEqual(weather_forecast.session_start_clock_hour(session), 8.0)
+    def test_time_of_day_alone_is_not_a_clock(self):
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour({"weather": {"time_of_day": 4}})
+        )
 
     def test_missing_or_unusable_returns_none(self):
         self.assertIsNone(weather_forecast.session_start_clock_hour({}))
         self.assertIsNone(weather_forecast.session_start_clock_hour({"weather": {}}))
         self.assertIsNone(
             weather_forecast.session_start_clock_hour(
-                {"weather": {"time_of_day": True}}
+                {"weather": {"simulated_start_time": "not-a-date"}}
             )
         )
         self.assertIsNone(
             weather_forecast.session_start_clock_hour(
-                {"weather": {"simulated_start_time": "not-a-date"}}
+                {"weather": {"simulated_start_time": 1778842800}}
             )
         )
+
+
+class TestSessionClockMultiplier(unittest.TestCase):
+    def test_declared_multiplier(self):
+        session = {"weather": {"simulated_time_multiplier": 2}}
+        self.assertEqual(weather_forecast.session_clock_multiplier(session), 2.0)
+
+    def test_fractional_multiplier_accepted(self):
+        session = {"weather": {"simulated_time_multiplier": 2.5}}
+        self.assertEqual(weather_forecast.session_clock_multiplier(session), 2.5)
+
+    def test_absent_or_unusable_is_one(self):
+        for weather in (
+            {},
+            {"simulated_time_multiplier": None},
+            {"simulated_time_multiplier": True},
+            {"simulated_time_multiplier": 0},
+            {"simulated_time_multiplier": -2},
+            {"simulated_time_multiplier": "2"},
+        ):
+            with self.subTest(weather=weather):
+                self.assertEqual(
+                    weather_forecast.session_clock_multiplier({"weather": weather}), 1.0
+                )
+        self.assertEqual(weather_forecast.session_clock_multiplier({}), 1.0)
 
 
 if __name__ == "__main__":

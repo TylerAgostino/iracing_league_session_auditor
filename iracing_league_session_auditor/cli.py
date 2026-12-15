@@ -76,6 +76,7 @@ def build_weather_image(session: SessionDefinition) -> bytes | None:
                 header=_timeline_header(session),
                 schedule=schedule,
                 start_clock_hour=weather_forecast.session_start_clock_hour(session),
+                clock_multiplier=weather_forecast.session_clock_multiplier(session),
             )
         return weather_chart.render_forecast_chart(
             points,

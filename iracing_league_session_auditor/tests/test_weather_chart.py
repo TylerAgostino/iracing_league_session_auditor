@@ -221,12 +221,21 @@ class TestRenderWeatherTimelineChart(unittest.TestCase):
         self.assertEqual(weather_chart._clock_time(12.5, 0.0), "12:30")
         self.assertEqual(weather_chart._clock_time(23.0, 120.0), "01:00")
 
+    def test_clock_time_advances_by_multiplier_per_timeline_minute(self):
+        # Ground truth from a live 2x session: simulation clock at noon,
+        # race subsession at timeline minute 1425 shows 11:30 AM (+47h30).
+        self.assertEqual(weather_chart._clock_time(12.0, 1425.0, 2.0), "11:30")
+        # Multiplier 1 is the plain clock: 11:30 + 1455 min -> 11:45 next day.
+        self.assertEqual(weather_chart._clock_time(11.5, 1455.0, 1.0), "11:45")
+        self.assertEqual(weather_chart._clock_time(12.0, 60.0, 2.5), "14:30")
+
     def test_clock_axis_renders(self):
         png = weather_chart.render_weather_timeline_chart(
             self.EVENTS,
             "Weather timeline - Clock",
             schedule=[{"label": "Race", "start_min": 0, "length_min": 120}],
             start_clock_hour=4.0,
+            clock_multiplier=2.0,
         )
         self.assertTrue(png.startswith(PNG_MAGIC))
 
