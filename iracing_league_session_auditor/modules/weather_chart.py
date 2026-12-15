@@ -412,6 +412,7 @@ def render_forecast_chart(
     title: str,
     use_fahrenheit: bool = False,
     schedule: list[dict] | None = None,
+    clock_multiplier: float = 1.0,
 ) -> bytes:
     """
     Render the forecast timeline and return PNG bytes.
@@ -419,7 +420,10 @@ def render_forecast_chart(
     ``points`` are the normalized dicts from ``weather_forecast``; fields that
     are ``None`` are simply omitted from their panel. ``schedule`` segments
     from ``weather_forecast.session_schedule`` are drawn as labeled bands
-    aligned to session start.
+    aligned to session start. ``clock_multiplier`` is the session's time
+    acceleration: the forecast axis is wall-clock, so a subsession of
+    ``length_min`` real minutes spans ``length_min * clock_multiplier`` minutes
+    on it.
     """
     if not points:
         raise ValueError("cannot render a chart with no forecast points")
@@ -429,7 +433,7 @@ def render_forecast_chart(
 
     with plt.rc_context(DARK_STYLE):
         fig, axes = _render_panels(points, times, is_datetimes, title, use_fahrenheit)
-        _draw_schedule(axes, times, points, schedule)
+        _draw_schedule(axes, times, points, schedule, clock_multiplier)
         if is_datetimes:
             _apply_round_clock_axis(fig, axes[1], times)
         buffer = io.BytesIO()
@@ -640,7 +644,11 @@ def _label_schedule(axis, schedule: list[dict], span: float) -> None:
 
 
 def _draw_schedule(
-    axes, times: list, points: list[dict], schedule: list[dict] | None
+    axes,
+    times: list,
+    points: list[dict],
+    schedule: list[dict] | None,
+    clock_multiplier: float = 1.0,
 ) -> None:
     """Shade each schedule segment across all panels, labeled on the top one."""
     if not schedule:
@@ -655,10 +663,19 @@ def _draw_schedule(
             return anchor + timedelta(minutes=minutes)
         return float(minutes)
 
-    for segment in schedule:
+    ordered = sorted(schedule, key=lambda segment: segment["start_min"])
+    for index, segment in enumerate(ordered):
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
-        x0 = to_x(segment["start_min"])
-        x1 = to_x(segment["start_min"] + segment["length_min"])
+        start = segment["start_min"]
+        # The forecast axis is wall-clock, so a subsession that lasts
+        # ``length_min`` real minutes covers ``length_min * clock_multiplier``
+        # minutes of it. Bound the band by the next subsession's start so
+        # acceleration can never make adjacent bands overlap.
+        span = segment["length_min"] * clock_multiplier
+        if index + 1 < len(ordered):
+            span = min(span, ordered[index + 1]["start_min"] - start)
+        x0 = to_x(start)
+        x1 = to_x(start + span)
         for axis in axes:
             axis.axvspan(x0, x1, color=color, alpha=0.13, zorder=0)
     top = axes[0]
@@ -669,8 +686,8 @@ def _draw_schedule(
     multi_day = isinstance(anchor, datetime) and bool(times) and (
         times[-1] - times[0] > timedelta(hours=36)
     )
-    labels = _schedule_labels(anchor, schedule, multi_day)
-    for index, (segment, label) in enumerate(zip(schedule, labels)):
+    labels = _schedule_labels(anchor, ordered, multi_day)
+    for index, (segment, label) in enumerate(zip(ordered, labels)):
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
         top.annotate(
             label,

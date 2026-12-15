@@ -8,7 +8,7 @@ import io
 import json
 import os
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import matplotlib
 
@@ -145,6 +145,31 @@ class TestRenderForecastChart(unittest.TestCase):
                 points, title="Scheduled", schedule=schedule
             )
             self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_accelerated_forecast_bands_span_clock_time(self):
+        # The forecast axis is wall-clock, so a 240-real-minute subsession at
+        # 8x acceleration covers 1920 clock minutes; a band is capped at the
+        # next subsession's start so acceleration can never overlap neighbours.
+        base = datetime(2026, 5, 15, 11, 30)
+        times = [base, base + timedelta(minutes=14520)]
+        points = [
+            {"timestamp": times[0], "minutes_from_start": 0, "temp_c": 20.0},
+            {"timestamp": times[1], "minutes_from_start": 14520, "temp_c": 21.0},
+        ]
+        schedule = [
+            {"label": "Practice", "start_min": 0.0, "length_min": 240.0},
+            {"label": "Qualifying", "start_min": 500.0, "length_min": 240.0},
+        ]
+        fig, axes = plt.subplots(2, 1)
+        try:
+            weather_chart._draw_schedule(axes, times, points, schedule, clock_multiplier=8)
+            widths_min = [r.get_width() * 1440 for r in axes[0].patches]
+        finally:
+            plt.close(fig)
+        # Practice would run to 1920 but Quali starts at 500, so it caps there.
+        self.assertAlmostEqual(widths_min[0], 500, places=1)
+        # Qualifying is last: full 240 * 8 = 1920 clock minutes.
+        self.assertAlmostEqual(widths_min[1], 1920, places=1)
 
     def test_schedule_on_points_without_anchor_is_tolerated(self):
         # Points lacking both timestamp and minutes_from_start still render;
