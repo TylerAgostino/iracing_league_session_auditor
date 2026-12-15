@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta
 
 import matplotlib
+import matplotlib.dates
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402
@@ -159,6 +160,7 @@ class TestRenderForecastChart(unittest.TestCase):
         schedule = [
             {"label": "Practice", "start_min": 0.0, "length_min": 240.0},
             {"label": "Qualifying", "start_min": 500.0, "length_min": 240.0},
+            {"label": "Feature", "start_min": 14400.0, "length_min": 240.0},
         ]
         fig, axes = plt.subplots(2, 1)
         try:
@@ -168,8 +170,18 @@ class TestRenderForecastChart(unittest.TestCase):
             plt.close(fig)
         # Practice would run to 1920 but Quali starts at 500, so it caps there.
         self.assertAlmostEqual(widths_min[0], 500, places=1)
-        # Qualifying is last: full 240 * 8 = 1920 clock minutes.
+        # Qualifying is fully inside the forecast: full 240 * 8 = 1920 minutes.
         self.assertAlmostEqual(widths_min[1], 1920, places=1)
+        # Feature would run to 14400 + 1920 = 16320, past the forecast end
+        # (14520), so it is capped at the plotted maximum to keep the axis
+        # from autoscaling into the data-less interval.
+        self.assertAlmostEqual(widths_min[2], 120, places=1)
+        feature_right = axes[0].patches[2].get_x() + axes[0].patches[2].get_width()
+        self.assertAlmostEqual(
+            feature_right,
+            matplotlib.dates.date2num(base + timedelta(minutes=14520)),
+            places=4,
+        )
 
     def test_schedule_on_points_without_anchor_is_tolerated(self):
         # Points lacking both timestamp and minutes_from_start still render;

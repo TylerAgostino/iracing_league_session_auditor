@@ -664,6 +664,15 @@ def _draw_schedule(
         return float(minutes)
 
     ordered = sorted(schedule, key=lambda segment: segment["start_min"])
+    # The axis only covers the forecast window; a band that runs past the
+    # last plotted point must not drag the autoscaled limits out into the
+    # data-less interval after the forecast ends.
+    data_max: float | None = None
+    if times:
+        if isinstance(anchor, datetime):
+            data_max = (max(times) - anchor).total_seconds() / 60
+        else:
+            data_max = float(max(times))
     for index, segment in enumerate(ordered):
         color = SEGMENT_COLORS.get(segment["label"], DEFAULT_SEGMENT_COLOR)
         start = segment["start_min"]
@@ -674,8 +683,10 @@ def _draw_schedule(
         span = segment["length_min"] * clock_multiplier
         if index + 1 < len(ordered):
             span = min(span, ordered[index + 1]["start_min"] - start)
+        if data_max is not None:
+            span = min(span, data_max - start)
         x0 = to_x(start)
-        x1 = to_x(start + span)
+        x1 = to_x(start + max(span, 0))
         for axis in axes:
             axis.axvspan(x0, x1, color=color, alpha=0.13, zorder=0)
     top = axes[0]
