@@ -71,7 +71,60 @@ _FIELDS = {
 }
 
 # Keys a wrapped forecast document might store the block list under.
-_LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data")
+_LIST_KEYS = ("forecasts", "forecast", "weather", "blocks", "data", "keyframes")
+
+# event_type -> weather condition for session-configured event timelines.
+# Codes 1 (partly cloudy), 6 (light rain) and 7 (moderate rain) were
+# verified against a live session observed in-game on 2026-12-14; the rest
+# are league-inferred: cloudiness scales 0-3, fog 4-5, rain 6-9. Unknown
+# codes render as "Event <code>" rather than an invented condition.
+EVENT_TYPE_LABELS = {
+    0: "Clear",
+    1: "Partly Cloudy",
+    2: "Mostly Cloudy",
+    3: "Overcast",
+    4: "Light Fog",
+    5: "Heavy Fog",
+    6: "Light Rain",
+    7: "Moderate Rain",
+    8: "Heavy Rain",
+    9: "Spotty Rain",
+}
+
+
+def event_type_label(event_type: int) -> str:
+    """Readable condition name for an event code; raw code when unknown."""
+    return EVENT_TYPE_LABELS.get(event_type, f"Event {event_type}")
+
+
+def parse_event_timeline(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Normalize an event timeline document's keyframes.
+
+    Returns ``[{"event_type", "start_min", "label"}]`` sorted by
+    ``start_min`` (minutes from session start); frames without an integer
+    event type or a numeric offset are skipped.
+    """
+    events: list[dict[str, Any]] = []
+    for frame in payload.get("keyframes", []):
+        if not isinstance(frame, dict):
+            continue
+        event_type = frame.get("event_type")
+        offset = frame.get("time_offset")
+        if isinstance(event_type, bool) or not isinstance(event_type, int):
+            continue
+        if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+            continue
+        events.append(
+            {
+                "event_type": event_type,
+                "start_min": float(offset),
+                "label": event_type_label(event_type),
+            }
+        )
+    events.sort(key=lambda event: event["start_min"])
+    return events
+
 
 FORECAST_FIELDS = (
     "index",
@@ -142,6 +195,26 @@ def extract_blocks(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _is_event_timeline(payload: Any) -> bool:
+    """
+    True for a session-configured weather event timeline: a ``keyframes``
+    list where no frame carries any forecast value field (only
+    ``event_type``/``index``/``time_offset``), as published for
+    ``weather_id == "LOCAL"`` sessions. It states *when* weather events
+    happen, not temperature/humidity/cloud/precip values - nothing to plot.
+    """
+    if not isinstance(payload, dict):
+        return False
+    frames = payload.get("keyframes")
+    if not isinstance(frames, list) or not frames:
+        return False
+    raw_names = set(_FIELDS.values())
+    return all(
+        not (isinstance(frame, dict) and raw_names & frame.keys())
+        for frame in frames
+    )
+
+
 def parse_forecast(payload: Any) -> dict[str, Any]:
     """
     Normalize a decoded forecast document.
@@ -150,6 +223,11 @@ def parse_forecast(payload: Any) -> dict[str, Any]:
     ``minutes_from_start`` (blocks without an offset keep document order).
     """
     errors: list[str] = []
+    if _is_event_timeline(payload):
+        # Event timeline: a weather schedule, not a value forecast. It is
+        # charted as a condition strip (see weather_chart), so report it as
+        # events instead of points.
+        return {"points": [], "events": parse_event_timeline(payload), "errors": []}
     blocks = extract_blocks(payload)
     if not blocks:
         errors.append("forecast document contains no forecast blocks")
@@ -178,8 +256,17 @@ def fetch_forecast(weather_url: str) -> dict[str, Any]:
         return {"points": [], "errors": [f"fetch failed: {exc}"]}
     except (ValueError, TypeError) as exc:
         log.warning(f"Weather forecast body was not valid JSON: {exc}")
-        return {"points": [], "errors": [f"invalid JSON: {exc}"]}
-    return parse_forecast(payload)
+        return {
+            "points": [],
+            "errors": [f"invalid JSON: {exc}"],
+            "raw_head": response.text[:4096],
+        }
+    parsed = parse_forecast(payload)
+    if not parsed["points"] and not parsed.get("events"):
+        # Unrecognized document shape: keep the head so it can be learned
+        # from a debug dump instead of guessing from the error string.
+        parsed["raw_head"] = response.text[:4096]
+    return parsed
 
 
 def convert_temp(temp_c: float | None, use_fahrenheit: bool) -> float | None:
@@ -206,6 +293,12 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     heats collapse to a single block since the payload exposes heat length,
     not a heat count. Non-heat qualifying only occupies its own slot when
     ``lone_qualify`` is set; otherwise it is part of the practice window.
+
+    Config-derived lengths are contiguous by nature, but real sessions have
+    lobby/cooldown gaps between subsessions; ``_apply_simulated_start_offsets``
+    re-anchors the segment starts with the payload's own subsession start
+    offsets when they are verifiably usable, and omits the schedule
+    entirely when time acceleration makes their placement undefined.
     """
     segments: list[dict[str, Any]] = []
     offset = 0
@@ -222,14 +315,16 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     if session.get("is_heat_racing") and isinstance(heat_info, dict):
         add("Practice", heat_info.get("pre_qual_practice_length_minutes"))
         add("Qualifying", heat_info.get("qual_length_minutes"))
-        add("Practice", heat_info.get("pre_main_practice_length_minutes"))
         add("Heats", heat_info.get("heat_length_minutes"))
         if heat_info.get("consolation_run_always") or heat_info.get(
             "consolation_num_to_consolation"
         ):
             add("Consolation", heat_info.get("consolation_first_session_length_minutes"))
+        # Pre-main practice is the warmup between the last heat and the
+        # feature, not a slot before the heats.
+        add("Warmup", heat_info.get("pre_main_practice_length_minutes"))
         add("Feature", heat_info.get("main_length_minutes"))
-        return segments
+        return _apply_simulated_start_offsets(segments, session)
 
     add("Warmup", session.get("warmup_length"))
     add("Practice", session.get("practice_length"))
@@ -237,6 +332,78 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
         add("Qualifying", session.get("qualify_length"))
     add("Race", session.get("race_length"))
 
+    return _apply_simulated_start_offsets(segments, session)
+
+
+def _apply_simulated_start_offsets(
+    segments: list[dict[str, Any]], session: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """
+    Re-anchor segment starts with ``weather.simulated_time_offsets``.
+
+    The weather block of a session payload lists, in minutes from session
+    start, where each subsession after the first begins — lobby gaps
+    between the configured phase lengths included. iRacing publishes no
+    contract for these fields, so they are consumed raw, exactly as every
+    public client (Aydsko, the php/node/python SDKs, session-posting
+    bots) does, and only when an explicit ``simulated_time_multiplier``
+    accompanies them. When the offsets pair one-to-one with the derived
+    segments (exactly one per segment after the first, strictly
+    increasing) they become the starts; lengths stay as configured, so
+    the slack between one segment's end and the next segment's start
+    renders as a gap. Any other shape (count mismatch, non-numeric, not
+    increasing) keeps the contiguous config placement.
+
+    Under time acceleration (multiplier present and not 1) usable offsets
+    are still applied: the offsets live on the weather block, and the
+    weather timeline runs on the session clock, so the payload states
+    subsession placement on that clock directly. Only when accelerated
+    offsets are missing or malformed is no placement invented - bands are
+    omitted (the chart renders without them) and a warning records why.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return segments
+    multiplier = weather.get("simulated_time_multiplier")
+    accelerated = (
+        isinstance(multiplier, int)
+        and not isinstance(multiplier, bool)
+        and multiplier != 1
+    )
+    offsets = weather.get("simulated_time_offsets")
+    offsets_ok = (
+        isinstance(offsets, list)
+        and len(offsets) == len(segments) - 1
+        and all(
+            not isinstance(o, bool) and isinstance(o, (int, float))
+            for o in offsets
+        )
+    )
+    starts = [0.0] + [float(o) for o in offsets] if offsets_ok else []
+    if offsets_ok and any(
+        current <= previous for previous, current in zip(starts, starts[1:])
+    ):
+        offsets_ok = False
+    if accelerated:
+        if not offsets_ok:
+            log.warning(
+                "simulated_time_multiplier=%s: time acceleration active and "
+                "simulated_time_offsets are missing or malformed; subsession "
+                "placement on the weather clock is undefined, omitting bands",
+                multiplier,
+            )
+            return []
+    elif multiplier != 1 or not offsets_ok:
+        return segments
+    for index, (segment, start) in enumerate(zip(segments, starts)):
+        length = segment["length_min"]
+        if index + 1 < len(starts):
+            # A configured length can overshoot the next subsession's
+            # start (heat blocks report a per-run length, not the whole
+            # block's span); the payload's own offsets bound it.
+            length = min(length, starts[index + 1] - start)
+        segment["start_min"] = start
+        segment["length_min"] = length
     return segments
 
 
@@ -251,3 +418,46 @@ def session_uses_fahrenheit(session: dict[str, Any]) -> bool:
     if not isinstance(weather, dict):
         return False
     return weather.get("temp_units") == 0
+
+
+def session_start_clock_hour(session: dict[str, Any]) -> float | None:
+    """
+    Hour of day (0-24, fractional) of the simulation clock at timeline
+    offset 0, for the weather timeline's clock axis.
+
+    The weather document's clock is the simulation clock, whose date-time
+    at offset 0 is ``simulated_start_time``; the clock advances
+    ``session_clock_multiplier`` minutes per timeline minute. The weather
+    block's ``time_of_day`` is the sky-lighting setting, not the offset-0
+    clock (real payloads pair it with unrelated start times), so it is
+    deliberately ignored. ``None`` when there is no usable start time (the
+    chart then labels its axis in minutes from session start).
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return None
+    start = weather.get("simulated_start_time")
+    if not isinstance(start, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(start)
+    except ValueError:
+        return None
+    return parsed.hour + parsed.minute / 60.0 + parsed.second / 3600.0
+
+
+def session_clock_multiplier(session: dict[str, Any]) -> float:
+    """
+    Minutes of simulation clock advanced per timeline minute, i.e. the
+    weather block's ``simulated_time_multiplier``; 1.0 when absent or
+    unusable.
+    """
+    weather = session.get("weather")
+    if not isinstance(weather, dict):
+        return 1.0
+    multiplier = weather.get("simulated_time_multiplier")
+    if isinstance(multiplier, bool):
+        return 1.0
+    if isinstance(multiplier, (int, float)) and multiplier > 0:
+        return float(multiplier)
+    return 1.0

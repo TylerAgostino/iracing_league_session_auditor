@@ -8,6 +8,7 @@ import io
 import json
 import os
 import unittest
+from datetime import datetime
 
 import matplotlib
 
@@ -153,6 +154,171 @@ class TestRenderForecastChart(unittest.TestCase):
             points,
             title="Unanchored",
             schedule=[{"label": "Race", "start_min": 0, "length_min": 30}],
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+
+
+class TestRenderWeatherTimelineChart(unittest.TestCase):
+    EVENTS = [
+        {"event_type": 1, "start_min": -120.0, "label": "Partly Cloudy"},
+        {"event_type": 6, "start_min": 23.0, "label": "Light Rain"},
+        {"event_type": 1, "start_min": 38.0, "label": "Partly Cloudy"},
+        {"event_type": 7, "start_min": 56.0, "label": "Moderate Rain"},
+    ]
+
+    def test_renders_png_from_events(self):
+        png = weather_chart.render_weather_timeline_chart(
+            self.EVENTS,
+            "Weather timeline - Test",
+            header="Temp 78\u00b0F / 25.6\u00b0C",
+            schedule=[{"label": "Race", "start_min": 0, "length_min": 120}],
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_empty_events_raises(self):
+        with self.assertRaises(ValueError):
+            weather_chart.render_weather_timeline_chart([], "title")
+
+    def test_unknown_condition_still_renders(self):
+        events = [{"event_type": 42, "start_min": 0.0, "label": "Event 42"}]
+        png = weather_chart.render_weather_timeline_chart(events, "title")
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_crowded_schedule_labels_stagger_then_rotate(self):
+        # Four labels each claiming ~13% of a 1000-minute axis, 6 minutes
+        # apart: three rows absorb the first three, the fourth must rotate
+        # instead of overprinting its neighbours.
+        fig, axis = plt.subplots()
+        axis.set_xlim(0, 1000)
+        schedule = [
+            {"label": "Consolation", "start_min": pos, "length_min": 6}
+            for pos in (0, 6, 12, 18)
+        ]
+        weather_chart._label_schedule(axis, schedule, span=1000)
+        rotations = sorted(t.get_rotation() for t in axis.texts)
+        plt.close(fig)
+        self.assertEqual(rotations, [0.0, 0.0, 0.0, 90.0])
+
+    def test_consecutive_same_condition_events_merge_to_one_band(self):
+        events = [
+            {"event_type": 7, "start_min": 0.0, "label": "Moderate Rain"},
+            {"event_type": 7, "start_min": 30.0, "label": "Moderate Rain"},
+            {"event_type": 1, "start_min": 60.0, "label": "Partly Cloudy"},
+        ]
+        bands = weather_chart._condition_bands(events, 100.0)
+        self.assertEqual(
+            bands,
+            [
+                (0.0, 60.0, "Moderate Rain"),
+                (60.0, 40.0, "Partly Cloudy"),
+            ],
+        )
+
+    def test_clock_time_labels(self):
+        self.assertEqual(weather_chart._clock_time(4.0, -120.0), "02:00")
+        self.assertEqual(weather_chart._clock_time(4.0, 0.0), "04:00")
+        self.assertEqual(weather_chart._clock_time(4.0, 1495.0), "04:55")
+        self.assertEqual(weather_chart._clock_time(12.5, 0.0), "12:30")
+        self.assertEqual(weather_chart._clock_time(23.0, 120.0), "01:00")
+
+    def test_clock_time_advances_by_multiplier_per_timeline_minute(self):
+        # Ground truth from a live 2x session: simulation clock at noon,
+        # race subsession at timeline minute 1425 shows 11:30 AM (+47h30).
+        self.assertEqual(weather_chart._clock_time(12.0, 1425.0, 2.0), "11:30")
+        # Multiplier 1 is the plain clock: 11:30 + 1455 min -> 11:45 next day.
+        self.assertEqual(weather_chart._clock_time(11.5, 1455.0, 1.0), "11:45")
+        self.assertEqual(weather_chart._clock_time(12.0, 60.0, 2.5), "14:30")
+
+    def test_clock_axis_renders(self):
+        png = weather_chart.render_weather_timeline_chart(
+            self.EVENTS,
+            "Weather timeline - Clock",
+            schedule=[{"label": "Race", "start_min": 0, "length_min": 120}],
+            start_clock_hour=4.0,
+            clock_multiplier=2.0,
+        )
+        self.assertTrue(png.startswith(PNG_MAGIC))
+
+    def test_clock_ticks_land_on_round_clock_times(self):
+        # 2x session starting at noon: whole-hour clock ticks are 30
+        # timeline minutes apart and every tick reads HH:00.
+        ticks = weather_chart._clock_ticks(12.0, 2.0, -120.0, 1615.0, 60)
+        # -120 timeline min = clock 08:00, itself a whole hour.
+        self.assertEqual(ticks[0], -120.0)
+        self.assertAlmostEqual(ticks[1] - ticks[0], 30.0)
+        self.assertTrue(ticks[-1] <= 1615.0)
+        for tick in ticks:
+            self.assertEqual(round(12.0 * 60 + tick * 2.0) % 60, 0)
+
+    def test_clock_ticks_quarter_hour_and_half_hour_steps(self):
+        quarter = weather_chart._clock_ticks(11.5, 1.0, 0.0, 120.0, 15)
+        self.assertEqual(quarter, [0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0])
+        half = weather_chart._clock_ticks(12.0, 1.0, 0.0, 90.0, 30)
+        self.assertEqual(half, [0.0, 30.0, 60.0, 90.0])
+
+    def test_annotated_schedule_caps_only_off_tick_starts(self):
+        schedule = [
+            {"label": "Practice", "start_min": 0.0, "length_min": 50},
+            # 11:30 + 37 min = 12:07, off the quarter-hour grid.
+            {"label": "Race", "start_min": 37.0, "length_min": 25},
+            # 11:30 + 45 min = 12:15, exactly on a tick.
+            {"label": "Warmup", "start_min": 45.0, "length_min": 10},
+        ]
+        annotated = weather_chart._annotated_schedule(schedule, 11.5, 1.0)
+        self.assertNotIn("text", annotated[0])
+        self.assertEqual(annotated[1]["text"], "Race 12:07")
+        self.assertEqual(annotated[1]["label"], "Race")
+        self.assertNotIn("text", annotated[2])
+
+    def test_schedule_labels_convert_anchor_to_expected_clock_times(self):
+        # Session starts 11:30; the real 24h heat payload's subsession
+        # offsets must resolve to the exact wall-clock times the track
+        # actually runs them - off the quarter-hour grid, so annotated.
+        anchor = datetime(2026, 5, 15, 11, 30)
+        schedule = [
+            {"label": "Qualifying", "start_min": 850, "length_min": 120},
+            {"label": "Heats", "start_min": 980, "length_min": 240},
+            {"label": "Warmup", "start_min": 1235, "length_min": 5},
+            {"label": "Feature", "start_min": 1250, "length_min": 240},
+        ]
+        self.assertEqual(
+            weather_chart._schedule_labels(anchor, schedule),
+            [
+                "Qualifying 01:40",
+                "Heats 03:50",
+                "Warmup 08:05",
+                "Feature 08:20",
+            ],
+        )
+
+    def test_schedule_labels_omit_time_on_quarter_hour_and_minute_axis(self):
+        # A start on the quarter-hour grid reads off the axis (bare label);
+        # a minute-offset anchor has no wall clock, so labels stay bare.
+        anchor = datetime(2026, 5, 15, 11, 30)
+        schedule = [
+            {"label": "Race", "start_min": 900, "length_min": 20},  # 13:00
+            {"label": "Warmup", "start_min": 885, "length_min": 5},  # 12:45
+        ]
+        self.assertEqual(
+            weather_chart._schedule_labels(anchor, schedule),
+            ["Race", "Warmup"],
+        )
+        self.assertEqual(
+            weather_chart._schedule_labels(0, schedule),
+            ["Race", "Warmup"],
+        )
+
+    def test_rotated_clock_axis_renders(self):
+        # 2x over ~27 timeline hours: >20 whole-hour clock labels force
+        # rotated ticks; must still render.
+        png = weather_chart.render_weather_timeline_chart(
+            [{"event_type": 1, "start_min": 0.0, "label": "Partly Cloudy"},
+             {"event_type": 7, "start_min": 1600.0, "label": "Moderate Rain"}],
+            "Weather timeline - Long",
+            schedule=[{"label": "Race", "start_min": 1425.0, "length_min": 25}],
+            start_clock_hour=12.0,
+            clock_multiplier=2.0,
         )
         self.assertTrue(png.startswith(PNG_MAGIC))
 

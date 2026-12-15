@@ -82,6 +82,80 @@ class TestParseForecast(unittest.TestCase):
         self.assertTrue(any("timestamp" in e for e in result["errors"]))
 
 
+    def test_event_timeline_documents_are_diagnosed_not_misparsed(self):
+        # Live capture from a weather_id=LOCAL session: a keyframes list of
+        # event_type/index/time_offset only - a weather event schedule, not
+        # a value forecast. It must be named precisely, not called "no
+        # forecast blocks", and must never decode to value-less points.
+        payload = {
+            "keyframes": [
+                {"event_type": 1, "index": 0, "time_offset": -120},
+                {"event_type": 6, "index": 1, "time_offset": 23},
+                {"event_type": 1, "index": 2, "time_offset": 38},
+                {"event_type": 7, "index": 3, "time_offset": 56},
+                {"event_type": 1, "index": 4, "time_offset": 71},
+                {"event_type": 7, "index": 5, "time_offset": 1465},
+                {"index": 6, "event_type": 7, "time_offset": 1495},
+            ],
+            "wind_direction_option": 0,
+            "wind_speed_option": 0,
+            "temperature_option": 0,
+            "weather_id": "LOCAL",
+            "version": 3,
+        }
+        result = weather_forecast.parse_forecast(payload)
+        self.assertEqual(result["points"], [])
+        self.assertEqual(result["errors"], [])
+        events = result["events"]
+        self.assertEqual([e["start_min"] for e in events], [-120.0, 23.0, 38.0, 56.0, 71.0, 1465.0, 1495.0])
+        # The conditions observed in-game for this session.
+        self.assertEqual(
+            [e["label"] for e in events],
+            [
+                "Partly Cloudy",
+                "Light Rain",
+                "Partly Cloudy",
+                "Moderate Rain",
+                "Partly Cloudy",
+                "Moderate Rain",
+                "Moderate Rain",
+            ],
+        )
+
+    def test_event_timeline_skips_malformed_frames(self):
+        payload = {
+            "weather_id": "LOCAL",
+            "keyframes": [
+                {"event_type": 1, "time_offset": 0},
+                {"event_type": "7", "time_offset": 10},  # non-int code
+                {"event_type": 6},                        # no offset
+                {"event_type": 6, "time_offset": None},   # null offset
+                [],
+            ],
+        }
+        events = weather_forecast.parse_event_timeline(payload)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_type"], 1)
+
+    def test_unknown_event_codes_render_as_raw_code(self):
+        self.assertEqual(weather_forecast.event_type_label(7), "Moderate Rain")
+        self.assertEqual(weather_forecast.event_type_label(42), "Event 42")
+        self.assertNotIn(42, weather_forecast.EVENT_TYPE_LABELS)
+
+    def test_keyframes_with_values_still_parse(self):
+        # A frame carrying a real forecast field is a value forecast, even
+        # wrapped under "keyframes": detection must not shadow it.
+        payload = {
+            "keyframes": [{"index": 0, "time_offset": 0, "air_temp": 2000}]
+        }
+        result = weather_forecast.parse_forecast(payload)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(len(result["points"]), 1)
+        point = result["points"][0]
+        self.assertEqual(point["minutes_from_start"], 0.0)
+        self.assertIsNotNone(point["temp_c"])
+
+
 class TestFetchForecast(unittest.TestCase):
     def test_success_path(self):
         fake_response = MagicMock()
@@ -119,6 +193,29 @@ class TestFetchForecast(unittest.TestCase):
     def test_missing_url(self):
         result = weather_forecast.fetch_forecast("")
         self.assertEqual(result["points"], [])
+
+    def test_unrecognized_shape_carries_raw_head(self):
+        # A document that parses to zero points must still reveal its shape
+        # for offline learning via the debug dump.
+        fake_response = MagicMock()
+        fake_response.text = json.dumps({"timeline": [{"t_min": 0}]})
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertEqual(result["points"], [])
+        self.assertIn("timeline", result["raw_head"])
+
+    def test_valid_parse_carries_no_raw_head(self):
+        fake_response = MagicMock()
+        fake_response.text = json.dumps(load_fixture())
+        with patch(
+            "iracing_league_session_auditor.modules.weather_forecast.requests.get",
+            return_value=fake_response,
+        ):
+            result = weather_forecast.fetch_forecast("https://example.test/f.json")
+        self.assertNotIn("raw_head", result)
 
 
 class TestTemperatureUnits(unittest.TestCase):
@@ -207,7 +304,7 @@ class TestSessionSchedule(unittest.TestCase):
             ],
         )
 
-    def test_heat_pre_qual_qualifying_and_pre_main_practice_order(self):
+    def test_heat_phases_run_practice_qualifying_heats_warmup_feature(self):
         session = {
             "is_heat_racing": True,
             "heat_ses_info": {
@@ -223,8 +320,8 @@ class TestSessionSchedule(unittest.TestCase):
             [
                 {"label": "Practice", "start_min": 0, "length_min": 10},
                 {"label": "Qualifying", "start_min": 10, "length_min": 5},
-                {"label": "Practice", "start_min": 15, "length_min": 10},
-                {"label": "Heats", "start_min": 25, "length_min": 15},
+                {"label": "Heats", "start_min": 15, "length_min": 15},
+                {"label": "Warmup", "start_min": 30, "length_min": 10},
                 {"label": "Feature", "start_min": 40, "length_min": 20},
             ],
         )
@@ -247,6 +344,238 @@ class TestSessionSchedule(unittest.TestCase):
             weather_forecast.session_schedule(session),
             [{"label": "Race", "start_min": 0, "length_min": 20}],
         )
+
+    def _heat_session(self):
+        # Real "No Quali Monday Night" payload shape.
+        return {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 75,
+                "qual_length_minutes": 0,
+                "pre_main_practice_length_minutes": 0,
+                "heat_length_minutes": 15,
+                "consolation_run_always": True,
+                "consolation_first_session_length_minutes": 15,
+                "main_length_minutes": 15,
+            },
+        }
+
+    def test_simulated_time_offsets_reanchor_starts_with_gaps(self):
+        # Real weather block (multiplier 1): subsessions after the first
+        # start at 85, 115 and 175 schedule minutes, leaving lobby gaps
+        # between the config phases.
+        session = self._heat_session()
+        session["weather"] = {
+            "simulated_time_multiplier": 1,
+            "simulated_time_offsets": [85, 115, 175],
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0.0, "length_min": 75},
+                {"label": "Heats", "start_min": 85.0, "length_min": 15},
+                {"label": "Consolation", "start_min": 115.0, "length_min": 15},
+                {"label": "Feature", "start_min": 175.0, "length_min": 15},
+            ],
+        )
+
+    def test_heat_run_order_places_warmup_after_heats(self):
+        # Ground truth from a 24h heat payload: with simulated start
+        # offsets 850/980/1235/1250 from a 11:30 session clock, the
+        # subsessions run Qualifying 01:40, Heats 03:50, Warmup 08:05,
+        # Feature 08:20 - the pre-main practice slot is the warmup.
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 840,
+                "qual_length_minutes": 120,
+                "heat_length_minutes": 240,
+                "pre_main_practice_length_minutes": 5,
+                "main_length_minutes": 240,
+            },
+            "weather": {
+                "simulated_time_multiplier": 1,
+                "simulated_time_offsets": [850, 980, 1235, 1250],
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Practice", "start_min": 0.0, "length_min": 840},
+                {"label": "Qualifying", "start_min": 850.0, "length_min": 120},
+                {"label": "Heats", "start_min": 980.0, "length_min": 240},
+                {"label": "Warmup", "start_min": 1235.0, "length_min": 5},
+                {"label": "Feature", "start_min": 1250.0, "length_min": 240},
+            ],
+        )
+
+    def test_offsets_clip_a_phase_that_overshoots_the_next_start(self):
+        # heat_length_minutes is a per-run length; when the next
+        # subsession starts earlier on the clock, the offsets bound the
+        # block instead of letting bands overlap.
+        session = {
+            "is_heat_racing": True,
+            "heat_ses_info": {
+                "pre_qual_practice_length_minutes": 0,
+                "qual_length_minutes": 0,
+                "heat_length_minutes": 240,
+                "pre_main_practice_length_minutes": 0,
+                "main_length_minutes": 60,
+            },
+            "weather": {
+                "simulated_time_multiplier": 1,
+                "simulated_time_offsets": [15],
+            },
+        }
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [
+                {"label": "Heats", "start_min": 0.0, "length_min": 15},
+                {"label": "Feature", "start_min": 15.0, "length_min": 60},
+            ],
+        )
+
+    def test_simulated_time_offsets_count_mismatch_keeps_contiguous(self):
+        # Offsets that do not pair one-to-one with the derived segments
+        # cannot be trusted to label the same run order: keep config order.
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, 115]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_simulated_time_offsets_must_increase(self):
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [115, 85, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_simulated_time_offsets_must_be_numeric(self):
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, True, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+    def test_single_segment_session_needs_no_offsets(self):
+        session = {"race_length": 30, "weather": {"simulated_time_offsets": []}}
+        self.assertEqual(
+            weather_forecast.session_schedule(session),
+            [{"label": "Race", "start_min": 0.0, "length_min": 30}],
+        )
+
+    def test_time_acceleration_uses_payload_offsets(self):
+        # The weather timeline runs on the session clock and the offsets
+        # live on the weather block, so under time acceleration the
+        # payload's own placements are used verbatim.
+        session = self._heat_session()
+        session["weather"] = {
+            "simulated_time_multiplier": 2,
+            "simulated_time_offsets": [85, 115, 175],
+        }
+        # Patches the logger method rather than assertLogs: other test
+        # modules disable logging process-wide, which would swallow it.
+        with patch.object(weather_forecast.log, "warning") as warn:
+            schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 85, 115, 175]
+        )
+        self.assertFalse(warn.called)
+
+    def test_time_acceleration_malformed_offsets_omit_bands_with_warning(self):
+        # Accelerated with offsets that do not describe the run order: no
+        # placement is invented, bands are dropped and the reason logged.
+        for offsets in ([115, 85, 175], [85, 115], [85, True, 175], None):
+            with self.subTest(offsets=offsets):
+                session = self._heat_session()
+                session["weather"] = {
+                    "simulated_time_multiplier": 2,
+                    "simulated_time_offsets": offsets,
+                }
+                with patch.object(weather_forecast.log, "warning") as warn:
+                    self.assertEqual(weather_forecast.session_schedule(session), [])
+                self.assertTrue(warn.called)
+                self.assertIn("simulated_time_multiplier", warn.call_args.args[0])
+
+    def test_offsets_ignored_without_explicit_real_time_multiplier(self):
+        # With no multiplier at all, fall back to the config-contiguous
+        # baseline rather than trusting unverified offsets; consumption is
+        # only stated for payloads that declare an acceleration rate.
+        session = self._heat_session()
+        session["weather"] = {"simulated_time_offsets": [85, 115, 175]}
+        schedule = weather_forecast.session_schedule(session)
+        self.assertEqual(
+            [segment["start_min"] for segment in schedule], [0, 75, 90, 105]
+        )
+
+
+class TestSessionStartClockHour(unittest.TestCase):
+    def test_simulated_start_time_anchors_offset_zero(self):
+        # Live payload pair: time_of_day (sky lighting) disagrees with the
+        # start time; the start time is the timeline's offset-0 clock.
+        session = {
+            "weather": {
+                "time_of_day": 4,
+                "simulated_start_time": "2026-05-15T11:30:00",
+            }
+        }
+        self.assertEqual(
+            weather_forecast.session_start_clock_hour(session), 11.5
+        )
+
+    def test_sub_minute_start_times(self):
+        session = {"weather": {"simulated_start_time": "2026-05-15T12:30:05"}}
+        self.assertAlmostEqual(
+            weather_forecast.session_start_clock_hour(session), 12.5 + 5 / 3600
+        )
+
+    def test_time_of_day_alone_is_not_a_clock(self):
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour({"weather": {"time_of_day": 4}})
+        )
+
+    def test_missing_or_unusable_returns_none(self):
+        self.assertIsNone(weather_forecast.session_start_clock_hour({}))
+        self.assertIsNone(weather_forecast.session_start_clock_hour({"weather": {}}))
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour(
+                {"weather": {"simulated_start_time": "not-a-date"}}
+            )
+        )
+        self.assertIsNone(
+            weather_forecast.session_start_clock_hour(
+                {"weather": {"simulated_start_time": 1778842800}}
+            )
+        )
+
+
+class TestSessionClockMultiplier(unittest.TestCase):
+    def test_declared_multiplier(self):
+        session = {"weather": {"simulated_time_multiplier": 2}}
+        self.assertEqual(weather_forecast.session_clock_multiplier(session), 2.0)
+
+    def test_fractional_multiplier_accepted(self):
+        session = {"weather": {"simulated_time_multiplier": 2.5}}
+        self.assertEqual(weather_forecast.session_clock_multiplier(session), 2.5)
+
+    def test_absent_or_unusable_is_one(self):
+        for weather in (
+            {},
+            {"simulated_time_multiplier": None},
+            {"simulated_time_multiplier": True},
+            {"simulated_time_multiplier": 0},
+            {"simulated_time_multiplier": -2},
+            {"simulated_time_multiplier": "2"},
+        ):
+            with self.subTest(weather=weather):
+                self.assertEqual(
+                    weather_forecast.session_clock_multiplier({"weather": weather}), 1.0
+                )
+        self.assertEqual(weather_forecast.session_clock_multiplier({}), 1.0)
 
 
 if __name__ == "__main__":
