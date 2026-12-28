@@ -347,8 +347,8 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
     supersede the top-level timing fields (whose ``qualify_length``/
     ``race_length`` describe a non-heat template, not the run order), and
     heats collapse to a single block since the payload exposes heat length,
-    not a heat count. Non-heat qualifying only occupies its own slot when
-    ``lone_qualify`` is set; otherwise it is part of the practice window.
+    not a heat count. For non-heat sessions, qualifying gets its own band
+    when it is lone qualifying or when no race follows it.
 
     Config-derived lengths are contiguous by nature, but real sessions have
     lobby/cooldown gaps between subsessions; ``_apply_simulated_start_offsets``
@@ -406,9 +406,14 @@ def session_schedule(session: dict[str, Any]) -> list[dict[str, Any]]:
 
     add("Warmup", session.get("warmup_length"))
     add("Practice", session.get("practice_length"))
-    if session.get("lone_qualify"):
+    race_length = session.get("race_length")
+    has_race = any(
+        isinstance(limit, (int, float)) and limit > 0
+        for limit in (race_length, session.get("race_laps"))
+    )
+    if session.get("lone_qualify") or not has_race:
         add("Qualifying", session.get("qualify_length"))
-    add("Race", session.get("race_length"))
+    add("Race", race_length)
 
     return _apply_simulated_start_offsets(segments, session)
 

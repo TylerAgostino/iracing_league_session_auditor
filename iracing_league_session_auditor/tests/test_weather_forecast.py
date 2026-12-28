@@ -258,6 +258,32 @@ class TestSessionSchedule(unittest.TestCase):
             ],
         )
 
+    def test_open_qualifying_without_a_race_is_its_own_segment(self):
+        for multiplier, offsets, start in (
+            (1, [], 30),
+            (1, [40], 40),
+            (2, [70], 70),
+        ):
+            with self.subTest(multiplier=multiplier, offsets=offsets):
+                session = {
+                    "practice_length": 30,
+                    "qualify_length": 20,
+                    "lone_qualify": False,
+                    "race_length": 0,
+                    "race_laps": 0,
+                    "weather": {
+                        "simulated_time_multiplier": multiplier,
+                        "simulated_time_offsets": offsets,
+                    },
+                }
+                self.assertEqual(
+                    weather_forecast.session_schedule(session),
+                    [
+                        {"label": "Practice", "start_min": 0, "length_min": 30},
+                        {"label": "Qualifying", "start_min": start, "length_min": 20},
+                    ],
+                )
+
     def test_qualifying_without_lone_qualify_is_not_a_segment(self):
         # "No Quali Monday Night" regression: the template's qualify_length
         # describes nothing that actually runs outside the practice window.
@@ -274,6 +300,17 @@ class TestSessionSchedule(unittest.TestCase):
                 {"label": "Race", "start_min": 20, "length_min": 30},
             ],
         )
+
+    def test_lap_limited_race_does_not_add_open_qualifying_segment(self):
+        session = {
+            "practice_length": 20,
+            "lone_qualify": False,
+            "qualify_length": 20,
+            "race_length": 0,
+            "race_laps": 30,
+        }
+        schedule = weather_forecast.session_schedule(session)
+        self.assertNotIn("Qualifying", [segment["label"] for segment in schedule])
 
     def test_heat_phases_come_from_heat_ses_info_not_template_fields(self):
         # Real "No Quali Monday Night" shape: top-level qualify/race lengths
